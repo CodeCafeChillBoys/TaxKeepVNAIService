@@ -2,7 +2,7 @@ from app.core import exclude_from_coverage
 import uuid
 from datetime import datetime
 from typing import List, Optional, TYPE_CHECKING
-from sqlalchemy import String, DateTime, func
+from sqlalchemy import String, Integer, DateTime, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.infrastructure.database import Base
@@ -28,6 +28,7 @@ class ChatSession(Base):
         index=True
     )
     title: Mapped[str] = mapped_column(String(255), default="Cuộc trò chuyện mới", nullable=False)
+    tax_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=func.now(), onupdate=func.now(), nullable=False
