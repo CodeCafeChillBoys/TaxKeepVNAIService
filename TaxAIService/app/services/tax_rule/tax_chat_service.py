@@ -1,5 +1,6 @@
 import os
 import uuid
+import time
 import logging
 import hashlib
 from typing import Dict, Any, Optional, List
@@ -15,6 +16,7 @@ from app.services.prompt_template.prompt_template_service import PromptTemplateS
 from app.prompts.tax_rule.tax_chat_prompt import DEFAULT_TAX_CHAT_SYSTEM_PROMPT
 from app.services.apiKey.ai_key_manager import AiKeyManager
 from app.infrastructure.redis_client import get_redis_client
+from app.services.tax_rule.tax_calculator import TaxCalculator
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +178,8 @@ class TaxChatService:
             active_session = self.history_repository.get_or_create_session(
                 session_id=session_id, 
                 first_question=clean_question,
-                user_id=user_id
+                user_id=user_id,
+                tax_year=tax_year
             )
             # Lấy 6 tin nhắn trước đó (các lượt chat đã hoàn thành trước đó)
             history_messages = self.history_repository.get_recent_messages(
@@ -184,9 +187,21 @@ class TaxChatService:
                 limit=6
             )
 
+        # Lấy tax_year hiệu lực: ưu tiên tax_year truyền vào, nếu không có thì lấy tax_year đã lưu của session
+        effective_tax_year = tax_year or (active_session.tax_year if active_session and hasattr(active_session, "tax_year") and active_session.tax_year else None)
+
         # 2. Lấy dữ liệu luật từ DB
-        knowledge_base = self._build_tax_knowledge_from_db(tax_year=tax_year)
-        tax_year_label = f"NĂM {tax_year}" if tax_year else "QUY ĐỊNH HIỆN HÀNH MỚI NHẤT"
+        knowledge_base = self._build_tax_knowledge_from_db(tax_year=effective_tax_year)
+        tax_year_label = f"NĂM {effective_tax_year}" if effective_tax_year else "QUY ĐỊNH HIỆN HÀNH MỚI NHẤT"
+
+        # 2.5. Tự động gọi hàm tính toán thuế chuẩn xác nếu người dùng cung cấp thông tin lương cụ thể
+        calc_result = TaxCalculator.parse_and_calculate_from_text(
+            text=clean_question,
+            default_year=effective_tax_year or 2026
+        )
+        if calc_result:
+            calc_prompt = TaxCalculator.format_calculation_for_prompt(calc_result)
+            knowledge_base += f"\n{calc_prompt}"
 
         # 3. Dynamic System Prompt (Lấy từ DB thông qua PromptTemplateService hoặc Fallback code)
         if self.prompt_service:
@@ -271,13 +286,21 @@ class TaxChatService:
                 config=types.GenerateContentConfig(
                     http_options=types.HttpOptions(api_version="v1beta"),
                     system_instruction=system_instruction,
-                    temperature=0.1
+                    temperature=0.1,
+                    tools=[TaxCalculator.calculate_pit]
                 )
             )
 
         db_session = self.repository.db if self.repository and hasattr(self.repository, "db") else None
+        start_time = time.perf_counter()
         response = AiKeyManager.execute_with_failover(db_session, _call_gemini, default_client=self.client)
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
         ai_answer = (response.text or "").strip()
+
+        # Trích xuất số token tiêu thụ
+        tokens_used = None
+        if hasattr(response, "usage_metadata") and response.usage_metadata:
+            tokens_used = getattr(response.usage_metadata, "total_token_count", None)
 
         # Lưu vào cache để câu hỏi tiếp theo ở bất kỳ phiên nào cũng được trả về ngay lập tức
         self._save_to_cache(clean_question, tax_year, history_messages, ai_answer)
@@ -292,14 +315,20 @@ class TaxChatService:
             self.history_repository.save_message(
                 session_id=active_session.id, 
                 role="assistant", 
-                content=ai_answer
+                content=ai_answer,
+                tokens_used=tokens_used,
+                latency_ms=latency_ms,
+                model_name=self.model
             )
 
         return {
             "session_id": active_session.id if active_session else None,
             "question": clean_question,
             "answer": ai_answer,
-            "cached": False
+            "cached": False,
+            "tokens_used": tokens_used,
+            "latency_ms": latency_ms,
+            "model_name": self.model
         }
 
     def ask_stream(
@@ -353,6 +382,7 @@ class TaxChatService:
 
         db_session = self.repository.db if self.repository and hasattr(self.repository, "db") else None
         accumulated_chunks = []
+        start_time = time.perf_counter()
 
         for chunk_text in AiKeyManager.execute_stream_with_failover(
             db_session,
@@ -362,6 +392,7 @@ class TaxChatService:
             accumulated_chunks.append(chunk_text)
             yield chunk_text
 
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
         full_ai_answer = "".join(accumulated_chunks).strip()
 
         # Lưu câu trả lời vào cache
@@ -376,7 +407,9 @@ class TaxChatService:
             self.history_repository.save_message(
                 session_id=active_session.id,
                 role="assistant",
-                content=full_ai_answer
+                content=full_ai_answer,
+                latency_ms=latency_ms,
+                model_name=self.model
             )
 
     def get_session(self, session_id: uuid.UUID) -> Optional[ChatSession]:

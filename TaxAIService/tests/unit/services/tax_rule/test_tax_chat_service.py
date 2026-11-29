@@ -400,4 +400,109 @@ def test_tax_chat_ask_stream_cache_hit(mock_repo, mock_history_repo):
         assert not mock_client.models.generate_content_stream.called
 
 
+def test_tax_calculator_parse_and_calculate_from_text():
+    from app.services.tax_rule.tax_calculator import TaxCalculator
+    
+    # Ca 1: Lương 80 triệu, 2 người phụ thuộc năm 2026 (bảo hiểm áp trần theo luật = 4.914.000)
+    text1 = "Lương cơ bản của tôi là 80 triệu đồng/tháng, tôi có đăng ký 2 người phụ thuộc năm 2026"
+    res1 = TaxCalculator.parse_and_calculate_from_text(text1)
+    assert res1 is not None
+    assert res1["monthly_salary"] == 80_000_000
+    assert res1["dependents_count"] == 2
+    assert res1["tax_year"] == 2026
+    assert res1["insurance_deduction"] == 4_914_000
+    assert res1["total_tax"] == 5_937_200
+
+    # Ca 2: Lương 25 triệu, có OT
+    text2 = "Lương 25 triệu và làm thêm giờ OT 8 triệu"
+    res2 = TaxCalculator.parse_and_calculate_from_text(text2)
+    assert res2 is not None
+    assert res2["monthly_salary"] == 25_000_000
+    assert res2["ot_salary"] == 8_000_000
+
+    # Ca 3: Câu hỏi không có lương
+    text3 = "Thời hạn nộp hồ sơ quyết toán thuế TNCN là khi nào?"
+    res3 = TaxCalculator.parse_and_calculate_from_text(text3)
+    assert res3 is None
+
+
+def test_prepare_chat_context_injects_calculation_into_prompt(mock_repo, mock_history_repo):
+    with patch("app.services.tax_rule.tax_chat_service.genai.Client"):
+        service = TaxChatService(repository=mock_repo, history_repository=mock_history_repo)
+        
+        question = "Lương cơ bản của tôi là 80 triệu, 2 người phụ thuộc năm 2026"
+        _, _, system_instruction, _, _ = service._prepare_chat_context(question=question)
+        
+        # Đảm bảo kết quả tính toán đã được nạp thẳng vào system instruction cho AI
+        assert "KẾT QUẢ TÍNH TOÁN CHUẨN XÁC TỪ CÔNG CỤ TÍNH THUẾ" in system_instruction
+        assert "5,937,200 VND" in system_instruction
+        assert "69,148,800 VND" in system_instruction
+
+
+def test_tax_chat_session_persists_tax_year(mock_repo, mock_history_repo):
+    session_id = uuid.uuid4()
+    session = ChatSession(id=session_id, title="Session 2024", tax_year=2024)
+    mock_history_repo.get_or_create_session.return_value = session
+    mock_history_repo.get_recent_messages.return_value = []
+
+    with patch("app.services.tax_rule.tax_chat_service.genai.Client"):
+        service = TaxChatService(repository=mock_repo, history_repository=mock_history_repo)
+        
+        # Người dùng không truyền tax_year ở lượt hỏi thứ 2, hệ thống phải tự lấy 2024 từ session
+        _, _, system_instruction, _, _ = service._prepare_chat_context(
+            question="Thuế TNCN của tôi là bao nhiêu?",
+            session_id=session_id,
+            tax_year=None
+        )
+        assert "NĂM 2024" in system_instruction
+
+
+def test_tax_chat_saves_metrics_and_tokens(mock_repo, mock_history_repo):
+    mock_response = MagicMock()
+    mock_response.text = "Câu trả lời"
+    mock_usage = MagicMock()
+    mock_usage.total_token_count = 150
+    mock_response.usage_metadata = mock_usage
+    mock_redis = MagicMock()
+    mock_redis.get.return_value = None  # Luôn cache miss để chạy qua hàm Gemini
+
+    with patch("app.services.tax_rule.tax_chat_service.genai.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        mock_client_cls.return_value = mock_client
+
+        service = TaxChatService(
+            repository=mock_repo, 
+            history_repository=mock_history_repo,
+            redis_client=mock_redis
+        )
+        res = service.ask(question="Test metrics", session_id=uuid.uuid4(), tax_year=2026)
+
+        assert res["tokens_used"] == 150
+        assert res["latency_ms"] is not None
+        assert res["model_name"] is not None
+        # Đảm bảo save_message nhận các metrics
+        mock_history_repo.save_message.assert_called()
+
+
+def test_chat_history_repository_save_feedback():
+    from app.repositories.tax_rule.chat_history_repository import ChatHistoryRepository
+    from app.models.chat_message import ChatMessage
+
+    mock_db = MagicMock()
+    msg_id = uuid.uuid4()
+    msg = ChatMessage(id=msg_id, session_id=uuid.uuid4(), role="assistant", content="Test")
+    mock_db.query.return_value.filter.return_value.first.return_value = msg
+
+    repo = ChatHistoryRepository(db=mock_db)
+    updated = repo.save_feedback(message_id=msg_id, rating="like", feedback_comment="Rất tốt")
+
+    assert updated is not None
+    assert updated.rating == "like"
+    assert updated.feedback_comment == "Rất tốt"
+    assert mock_db.commit.called
+
+
+
+
 

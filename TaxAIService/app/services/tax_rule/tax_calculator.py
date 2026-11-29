@@ -132,3 +132,114 @@ class TaxCalculator:
             "total_tax": total_tax,
             "net_income": net_income
         }
+
+    @classmethod
+    def parse_and_calculate_from_text(
+        cls,
+        text: str,
+        default_year: int = 2026
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Tự động phân tích câu hỏi người dùng để trích xuất lương, người phụ thuộc, năm tính thuế,
+        và trả về kết quả tính toán chi tiết nếu nhận diện được bài toán tính lương.
+        """
+        import re
+
+        clean_text = text.lower()
+
+        # 1. Nhận diện năm tính thuế (2024, 2025, 2026...)
+        m_year = re.search(r"\b(202[0-9])\b", clean_text)
+        tax_year = int(m_year.group(1)) if m_year else default_year
+
+        # 2. Nhận diện lương / thu nhập
+        salary = None
+
+        # Mẫu 1: Số + triệu / tr / trieu (ví dụ: 80 triệu, 25.5tr, 30 trieu)
+        m_mil = re.search(
+            r"(?:lương|thu nhập|gross)?\s*(?:cơ bản|tháng)?\s*(?:là|khoảng|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr\b)",
+            clean_text
+        )
+        if m_mil:
+            num = float(m_mil.group(1).replace(",", "."))
+            salary = num * 1_000_000
+
+        # Mẫu 2: Số đầy đủ dạng 80.000.000 hoặc 80,000,000 hoặc 80000000
+        if not salary:
+            m_full = re.search(
+                r"(?:lương|thu nhập|gross)\s*(?:cơ bản|tháng)?\s*(?:là|khoảng|:)?\s*(\d{1,3}(?:[.,]\d{3}){2,3}|\d{7,9})",
+                clean_text
+            )
+            if m_full:
+                raw_num = m_full.group(1).replace(".", "").replace(",", "")
+                salary = float(raw_num)
+
+        if not salary or salary <= 0:
+            return None
+
+        # 3. Nhận diện số người phụ thuộc
+        dependents_count = 0
+        if "chưa có người phụ thuộc" in clean_text or "không có người phụ thuộc" in clean_text or "độc thân" in clean_text:
+            dependents_count = 0
+        else:
+            m_dep = re.search(r"(\d+)\s*(?:người phụ thuộc|nguoi phu thuoc|con nhỏ|con\b)", clean_text)
+            if m_dep:
+                dependents_count = int(m_dep.group(1))
+
+        # 4. Nhận diện tiền làm thêm giờ (OT) nếu có
+        ot_salary = 0.0
+        ot_exempt = 0.0
+        m_ot = re.search(r"(?:ot|làm thêm(?: giờ)?|lam them)\s*(?:là|khoảng|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr\b)", clean_text)
+        if m_ot:
+            ot_salary = float(m_ot.group(1).replace(",", ".")) * 1_000_000
+
+        # Nhận diện phần OT cao hơn ban đêm được miễn
+        m_ot_ex = re.search(r"(?:ban đêm|cao hơn|miễn thuế|mien thue)\s*(?:là|khoảng|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr\b)", clean_text)
+        if m_ot_ex:
+            ot_exempt = float(m_ot_ex.group(1).replace(",", ".")) * 1_000_000
+
+        # 5. Nhận diện tiền bảo hiểm chỉ định cụ thể nếu có
+        insurance_amount = None
+        m_ins = re.search(r"(?:bảo hiểm|bhxh)\s*(?:là|khoảng|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:triệu|trieu|tr\b)", clean_text)
+        if m_ins:
+            insurance_amount = float(m_ins.group(1).replace(",", ".")) * 1_000_000
+
+        return cls.calculate_pit(
+            monthly_salary=salary,
+            dependents_count=dependents_count,
+            insurance_amount=insurance_amount,
+            tax_year=tax_year,
+            ot_salary=ot_salary,
+            ot_exempt_amount=ot_exempt
+        )
+
+    @classmethod
+    def format_calculation_for_prompt(cls, calc_result: Dict[str, Any]) -> str:
+        """
+        Định dạng kết quả tính toán thành chỉ dẫn bắt buộc nạp vào System Prompt cho AI.
+        """
+        lines = [
+            "\n════════════════════════════════════════════════════════════════════════════════",
+            "KẾT QUẢ TÍNH TOÁN CHUẨN XÁC TỪ CÔNG CỤ TÍNH THUẾ HỆ THỐNG TAXKEEP:",
+            f"- Năm tính thuế áp dụng: {calc_result['tax_year']}",
+            f"- Mức lương gross hàng tháng: {calc_result['monthly_salary']:,.0f} VND",
+        ]
+        if calc_result.get("ot_salary"):
+            lines.append(f"- Tiền làm thêm giờ (OT): {calc_result['ot_salary']:,.0f} VND (Phần miễn thuế: {calc_result['ot_exempt_amount']:,.0f} VND)")
+        lines.extend([
+            f"- Tiền đóng bảo hiểm bắt buộc: {calc_result['insurance_deduction']:,.0f} VND",
+            f"- Mức giảm trừ bản thân: {calc_result['personal_deduction']:,.0f} VND/tháng",
+            f"- Số người phụ thuộc: {calc_result['dependents_count']} người (Giảm trừ: {calc_result['dependents_deduction']:,.0f} VND/tháng)",
+            f"- Tổng các khoản giảm trừ: {calc_result['total_deductions']:,.0f} VND",
+            f"- Thu nhập tính thuế (TNTT): {calc_result['assessable_income']:,.0f} VND",
+            "- Chi tiết từng bậc thuế:"
+        ])
+        for b in calc_result["bracket_details"]:
+            lines.append(f"  + Bậc {b['bracket']} ({b['range_desc']}): {b['taxable_amount']:,.0f} VND x {b['tax_rate_percent']}% = {b['tax_amount']:,.0f} VND")
+        lines.extend([
+            f"- TỔNG THUẾ TNCN PHẢI NỘP: {calc_result['total_tax']:,.0f} VND",
+            f"- SỐ TIỀN THỰC NHẬN (NET): {calc_result['net_income']:,.0f} VND",
+            "════════════════════════════════════════════════════════════════════════════════",
+            "YÊU CẦU BẮT BUỘC DÀNH CHO AI:",
+            "Bạn PHẢI sử dụng chính xác tuyệt đối các con số đã được tính toán ở trên để trình bày và giải thích chi tiết từng bước cho người dùng. TUYỆT ĐỐI KHÔNG tự ý tính lại hoặc đưa ra con số khác với kết quả chuẩn này!"
+        ])
+        return "\n".join(lines)

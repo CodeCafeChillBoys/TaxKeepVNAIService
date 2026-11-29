@@ -39,6 +39,9 @@ class ChatQuestionResponse(BaseModel):
     question: str
     answer: str
     cached: Optional[bool] = False
+    tokens_used: Optional[int] = None
+    latency_ms: Optional[int] = None
+    model_name: Optional[str] = None
 
 
 @exclude_from_coverage
@@ -48,6 +51,7 @@ class ChatSessionItemResponse(BaseModel):
     id: uuid.UUID
     user_id: Optional[uuid.UUID] = None
     title: str
+    tax_year: Optional[int] = None
     created_at: datetime
     updated_at: datetime
 
@@ -60,6 +64,11 @@ class ChatMessageItemResponse(BaseModel):
     session_id: uuid.UUID
     role: str
     content: str
+    rating: Optional[str] = None
+    feedback_comment: Optional[str] = None
+    tokens_used: Optional[int] = None
+    latency_ms: Optional[int] = None
+    model_name: Optional[str] = None
     created_at: datetime
 
 
@@ -360,11 +369,15 @@ def submit_message_feedback(
     db: Session = Depends(get_db)
 ):
     """
-    Gửi đánh giá hữu ích (like / dislike) và góp ý cho một câu trả lời của AI.
+    Gửi đánh giá hữu ích (like / dislike) và góp ý cho một câu trả lời của AI, lưu trực tiếp vào cơ sở dữ liệu.
     """
-    from app.models.chat_message import ChatMessage
-    msg = db.query(ChatMessage).filter(ChatMessage.id == message_id).first()
-    if not msg:
+    history_repo = ChatHistoryRepository(db=db)
+    updated_msg = history_repo.save_feedback(
+        message_id=message_id,
+        rating=payload.rating,
+        feedback_comment=payload.feedback_text
+    )
+    if not updated_msg:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Không tìm thấy tin nhắn với mã {message_id}"
@@ -373,6 +386,6 @@ def submit_message_feedback(
     return {
         "message": "Cảm ơn bạn đã gửi đánh giá cho câu trả lời của AI!",
         "message_id": message_id,
-        "rating": payload.rating,
-        "feedback_text": payload.feedback_text
+        "rating": updated_msg.rating,
+        "feedback_text": updated_msg.feedback_comment
     }
