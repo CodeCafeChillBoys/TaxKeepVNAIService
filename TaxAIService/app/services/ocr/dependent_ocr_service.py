@@ -77,7 +77,7 @@ class DependentOcrService:
         # Khởi tạo GenAI client với API Key từ config
         self.client = genai.Client(api_key=settings.GEMINI_API_KEY) if settings.GEMINI_API_KEY else None
         # Sử dụng gemini-2.5-flash hoặc gemini-2.0-flash để tốc độ nhanh và chi phí rẻ nhất
-        self.model = settings.GEMINI_MODEL 
+        self.model = settings.GEMINI_OCR_MODEL
         self.repo = repo
         self.prompt_service = prompt_service
 
@@ -134,7 +134,9 @@ class DependentOcrService:
                 )
 
             db_session = self.repo.db if self.repo and hasattr(self.repo, "db") else None
-            response = AiKeyManager.execute_with_failover(db_session, _call_gemini, default_client=self.client)
+            response = AiKeyManager.execute_with_failover(
+                db_session, _call_gemini, default_client=self.client, model=self.model
+            )
 
             raw_text = (response.text or "").strip()
             

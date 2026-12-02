@@ -128,7 +128,7 @@ class ExpenseOcrService:
         prompt_service: Optional[PromptTemplateService] = None
     ):
         self.client = genai.Client(api_key=settings.GEMINI_API_KEY) if settings.GEMINI_API_KEY else None
-        self.model = settings.GEMINI_MODEL  # gemini-2.5-flash
+        self.model = settings.GEMINI_OCR_MODEL
         self.repo = repo
         self.prompt_service = prompt_service
 
@@ -187,7 +187,9 @@ class ExpenseOcrService:
                 )
 
             db_session = self.repo.db if self.repo and hasattr(self.repo, "db") else None
-            response = AiKeyManager.execute_with_failover(db_session, _call_gemini, default_client=self.client)
+            response = AiKeyManager.execute_with_failover(
+                db_session, _call_gemini, default_client=self.client, model=self.model
+            )
             raw_json = response.text
             if not raw_json or not raw_json.strip():
                 raise UnreadableDocumentError("AI Engine không nhận diện được bất kỳ nội dung nào từ tài liệu.")
