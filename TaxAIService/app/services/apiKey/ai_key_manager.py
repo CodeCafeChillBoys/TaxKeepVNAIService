@@ -123,9 +123,12 @@ class AiKeyManager:
         cls,
         db: Optional[Session],
         ai_operation_func,
-        default_client: Optional[genai.Client] = None
+        default_client: Optional[genai.Client] = None,
+        *,
+        model: Optional[str] = None,
     ):
         """Tự động chọn key theo độ ưu tiên, nếu dính 429 thì tự động chuyển key tiếp theo"""
+        selected_model = model or settings.GEMINI_MODEL
         if db:
             try:
                 now = datetime.now(timezone.utc)
@@ -139,8 +142,7 @@ class AiKeyManager:
                 for key_item in available_keys:
                     try:
                         client = genai.Client(api_key=key_item.api_key)
-                        # Dùng model mặc định settings.GEMINI_MODEL từ đầu đến cuối
-                        result = ai_operation_func(client, settings.GEMINI_MODEL)
+                        result = ai_operation_func(client, selected_model)
 
                         # Thành công: Tăng số lượt gọi & cập nhật thời gian
                         key_item.request_count += 1
@@ -167,7 +169,7 @@ class AiKeyManager:
         # Nếu DB không còn key nào hoặc tất cả đều cạn quota -> Fallback về key trong .env hoặc default_client đã mock
         logger.info("Chuyển sang Gemini client mặc định")
         fallback_client = default_client or (genai.Client(api_key=settings.GEMINI_API_KEY) if settings.GEMINI_API_KEY else None)
-        return ai_operation_func(fallback_client, settings.GEMINI_MODEL)
+        return ai_operation_func(fallback_client, selected_model)
 
     @classmethod
     def execute_stream_with_failover(
