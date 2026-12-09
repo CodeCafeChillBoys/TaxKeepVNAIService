@@ -4,11 +4,16 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.auth import verify_internal_token
 from app.infrastructure.database import get_db
 from app.schemas.apiKey.ai_provider_key_schema import AiKeyCreateRequest, AiKeyUpdateRequest, AiKeyResponse
 from app.services.apiKey.ai_key_manager import AiKeyManager
 
-router = APIRouter(prefix="/api/ai-keys", tags=["AI Provider Keys (Admin)"])
+router = APIRouter(
+    prefix="/api/ai-keys",
+    tags=["AI Provider Keys (Admin)"],
+    dependencies=[Depends(verify_internal_token)],
+)
 
 @exclude_from_coverage
 @router.get("", response_model=List[AiKeyResponse], summary="Lấy danh sách các Key AI")

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from google import genai
 
 from app.core.config import settings
+from app.core.crypto import encrypt_api_key, decrypt_api_key
 from app.models.ai_provider_key import AiProviderKey
 from app.schemas.apiKey.ai_provider_key_schema import AiKeyCreateRequest, AiKeyUpdateRequest, AiKeyResponse
 
@@ -20,11 +21,17 @@ class AiKeyManager:
 
     @classmethod
     def to_response_dto(cls, entity: AiProviderKey) -> AiKeyResponse:
+        try:
+            plain_key = decrypt_api_key(entity.api_key)
+            masked_key = cls.mask_key(plain_key)
+        except ValueError:
+            masked_key = "******"
+
         return AiKeyResponse(
             id=entity.id,
             provider=entity.provider,
             key_name=entity.key_name,
-            masked_api_key=cls.mask_key(entity.api_key),
+            masked_api_key=masked_key,
             priority=entity.priority,
             is_active=entity.is_active,
             status=entity.status,
@@ -50,13 +57,15 @@ class AiKeyManager:
 
     @classmethod
     def create_key(cls, db: Session, payload: AiKeyCreateRequest) -> AiKeyResponse:
-        cls.test_gemini_key(payload.api_key)
+        raw_api_key = payload.api_key.strip()
+        cls.test_gemini_key(raw_api_key)
+        encrypted_api_key = encrypt_api_key(raw_api_key)
         provider_val = payload.provider.upper() if isinstance(payload.provider, str) else payload.provider.value
         new_key = AiProviderKey(
             id=uuid.uuid4(),
             provider=provider_val,
             key_name=payload.key_name,
-            api_key=payload.api_key.strip(),
+            api_key=encrypted_api_key,
             priority=payload.priority,
             is_active=True,
             status="ACTIVE",
@@ -111,7 +120,8 @@ class AiKeyManager:
                 ).order_by(AiProviderKey.priority.asc(), AiProviderKey.last_used_at.asc().nullsfirst()).first()
 
                 if key_item and key_item.api_key:
-                    return genai.Client(api_key=key_item.api_key), settings.GEMINI_MODEL
+                    plain_key = decrypt_api_key(key_item.api_key)
+                    return genai.Client(api_key=plain_key), settings.GEMINI_MODEL
             except Exception as e:
                 logger.warning(f"Lỗi khi đọc AI Key từ DB, chuyển sang fallback: {e}")
 
@@ -141,7 +151,13 @@ class AiKeyManager:
 
                 for key_item in available_keys:
                     try:
-                        client = genai.Client(api_key=key_item.api_key)
+                        plain_key = decrypt_api_key(key_item.api_key)
+                    except ValueError as dec_err:
+                        logger.error(f"Không thể giải mã Key '{key_item.key_name}', bỏ qua và chuyển key khác: {dec_err}")
+                        continue
+
+                    try:
+                        client = genai.Client(api_key=plain_key)
                         result = ai_operation_func(client, selected_model)
 
                         # Thành công: Tăng số lượt gọi & cập nhật thời gian
@@ -194,7 +210,13 @@ class AiKeyManager:
 
                 for key_item in available_keys:
                     try:
-                        client = genai.Client(api_key=key_item.api_key)
+                        plain_key = decrypt_api_key(key_item.api_key)
+                    except ValueError as dec_err:
+                        logger.error(f"Không thể giải mã Key '{key_item.key_name}' khi stream, chuyển key khác: {dec_err}")
+                        continue
+
+                    try:
+                        client = genai.Client(api_key=plain_key)
                         stream_gen = ai_operation_stream_func(client, settings.GEMINI_MODEL)
 
                         # Đọc thử chunk đầu tiên để xác nhận kết nối và quota không bị lỗi

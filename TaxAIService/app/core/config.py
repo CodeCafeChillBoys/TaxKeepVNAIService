@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "TaxAIService"
     APP_ENV: str = "development"
     DEBUG: bool = True
+    ENABLE_DOCS: bool = False
+    INTERNAL_API_SECRET: Optional[str] = None
+    CORS_ALLOWED_ORIGINS: str = ""
 
     # Database config
     DATABASE_URL: str
@@ -31,6 +34,7 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.8-flash"
     GEMINI_OCR_MODEL: str = "gemini-3.5-flash-lite"
     EMBEDDING_MODEL: str = "gemini-embedding-001"
+    API_KEY_ENCRYPTION_KEY: Optional[str] = None
     
     
     # Redis Config

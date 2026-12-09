@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
+from app.core.auth import verify_internal_token
 from app.infrastructure.database import get_db
 from app.repositories.system_config.system_config_repository import SystemConfigRepository
 from app.services.system_config.system_config_service import SystemConfigService
@@ -13,7 +14,11 @@ from app.schemas.system_config.system_config_schema import (
     SystemConfigResponse,
 )
 
-router = APIRouter(prefix="/api/system-configs", tags=["System Configs (Admin)"])
+router = APIRouter(
+    prefix="/api/system-configs",
+    tags=["System Configs (Admin)"],
+    dependencies=[Depends(verify_internal_token)],
+)
 
 
 def get_config_service(db: Session = Depends(get_db)) -> SystemConfigService:

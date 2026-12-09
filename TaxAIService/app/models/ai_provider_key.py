@@ -2,7 +2,7 @@ from app.core import exclude_from_coverage
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import String, Boolean, DateTime, Integer, BigInteger
+from sqlalchemy import String, Text, Boolean, DateTime, Integer, BigInteger
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from app.infrastructure.database import Base
@@ -18,7 +18,7 @@ class AiProviderKey(Base):
     )
     provider: Mapped[str] = mapped_column(String(50), default=AiProvider.GEMINI.value, nullable=False, index=True)
     key_name: Mapped[str] = mapped_column(String(150), nullable=False)
-    api_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    api_key: Mapped[str] = mapped_column(Text, nullable=False)
     priority: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(50), default=AiKeyStatus.ACTIVE.value, nullable=False) # ACTIVE, QUOTA_EXCEEDED, INVALID
