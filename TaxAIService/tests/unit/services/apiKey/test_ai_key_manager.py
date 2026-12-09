@@ -7,6 +7,7 @@ from app.models.ai_provider_key import AiProviderKey
 from app.schemas.apiKey.ai_provider_key_schema import AiKeyCreateRequest, AiKeyUpdateRequest
 from app.services.apiKey.ai_key_manager import AiKeyManager
 from app.core.config import settings
+from app.core.crypto import encrypt_api_key, decrypt_api_key, is_encrypted_api_key
 
 
 def test_mask_key():
@@ -58,17 +59,108 @@ def test_test_gemini_key_failure(mock_client_cls):
 @patch.object(AiKeyManager, "test_gemini_key", return_value=True)
 def test_create_key(mock_test_key):
     mock_db = MagicMock()
+    raw_key = "AIzaSy1234567890abcdef"
     payload = AiKeyCreateRequest(
         provider="GEMINI",
         key_name="Key Alpha",
-        api_key="AIzaSy1234567890abcdef",
+        api_key=raw_key,
         priority=1
     )
 
     result = AiKeyManager.create_key(mock_db, payload)
     assert result.key_name == "Key Alpha"
+    assert result.masked_api_key == "AIzaSy...cdef"
     assert mock_db.add.called
     assert mock_db.commit.called
+
+    saved_entity = mock_db.add.call_args[0][0]
+    assert is_encrypted_api_key(saved_entity.api_key)
+    assert saved_entity.api_key != raw_key
+    assert decrypt_api_key(saved_entity.api_key) == raw_key
+
+
+def test_encrypt_api_key_generates_unique_ciphertext_each_time():
+    raw_key = "AIzaSyUniqueTestKey123456"
+    enc1 = encrypt_api_key(raw_key)
+    enc2 = encrypt_api_key(raw_key)
+
+    assert is_encrypted_api_key(enc1)
+    assert is_encrypted_api_key(enc2)
+    assert enc1 != enc2
+    assert decrypt_api_key(enc1) == raw_key
+    assert decrypt_api_key(enc2) == raw_key
+
+
+def test_to_response_dto_with_encrypted_and_invalid_key():
+    now = datetime.now(timezone.utc)
+    encrypted = encrypt_api_key("AIzaSyEncryptedKey987654")
+    entity = AiProviderKey(
+        id=uuid.uuid4(),
+        provider="GEMINI",
+        key_name="EncryptedKey",
+        api_key=encrypted,
+        priority=1,
+        is_active=True,
+        status="ACTIVE",
+        request_count=2,
+        created_at=now,
+        updated_at=now
+    )
+    dto = AiKeyManager.to_response_dto(entity)
+    assert dto.masked_api_key == "AIzaSy...7654"
+
+    bad_entity = AiProviderKey(
+        id=uuid.uuid4(),
+        provider="GEMINI",
+        key_name="CorruptedKey",
+        api_key="enc::not-a-valid-fernet-token",
+        priority=2,
+        is_active=True,
+        status="ACTIVE",
+        request_count=0,
+        created_at=now,
+        updated_at=now
+    )
+    bad_dto = AiKeyManager.to_response_dto(bad_entity)
+    assert bad_dto.masked_api_key == "******"
+
+
+@patch("app.services.apiKey.ai_key_manager.genai.Client")
+def test_get_client_and_model_decrypts_encrypted_db_key(mock_client_cls):
+    mock_db = MagicMock()
+    raw_key = "AIzaEncryptedFromDB12345"
+    key1 = AiProviderKey(
+        id=uuid.uuid4(), provider="GEMINI", key_name="K1", api_key=encrypt_api_key(raw_key),
+        priority=1, is_active=True, status="ACTIVE"
+    )
+    mock_db.query.return_value.filter.return_value.order_by.return_value.first.return_value = key1
+
+    client, model = AiKeyManager.get_client_and_model(mock_db)
+    mock_client_cls.assert_called_with(api_key=raw_key)
+    assert model == settings.GEMINI_MODEL
+
+
+def test_execute_with_failover_decrypts_encrypted_key_and_skips_corrupted():
+    mock_db = MagicMock()
+    raw_valid_key = "AIzaValidDecryptedKey999"
+    bad_key = AiProviderKey(
+        id=uuid.uuid4(), provider="GEMINI", key_name="BadKey", api_key="enc::invalid-token",
+        priority=1, is_active=True, status="ACTIVE", request_count=0
+    )
+    good_key = AiProviderKey(
+        id=uuid.uuid4(), provider="GEMINI", key_name="GoodKey", api_key=encrypt_api_key(raw_valid_key),
+        priority=2, is_active=True, status="ACTIVE", request_count=0
+    )
+    mock_db.query.return_value.filter.return_value.order_by.return_value.all.return_value = [bad_key, good_key]
+
+    with patch("app.services.apiKey.ai_key_manager.genai.Client") as mock_client_cls:
+        def dummy_op(client, model):
+            return "ok"
+
+        res = AiKeyManager.execute_with_failover(mock_db, dummy_op)
+        assert res == "ok"
+        mock_client_cls.assert_called_once_with(api_key=raw_valid_key)
+        assert good_key.request_count == 1
 
 
 def test_get_all_keys():

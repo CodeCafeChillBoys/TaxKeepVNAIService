@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, status
+from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from sqlalchemy import text
 import asyncio
 
+from app.core.auth import verify_internal_token
 from app.core.config import settings
 from app.infrastructure.database import engine
 from app.api.routes.tax_rule import tax_rule_routes
@@ -45,31 +46,44 @@ app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
     description="Tax AI Service - Bóc tách văn bản pháp luật và RAG hỏi đáp Luật Thuế",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url="/docs" if settings.ENABLE_DOCS else None,
+    redoc_url="/redoc" if settings.ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if settings.ENABLE_DOCS else None,
 )
 
-# Cấu hình CORS cho phép ASP.NET Core Backend và Frontend gọi API
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Chỉ mở CORS cho các origin được cấu hình tường minh (AI Service là dịch vụ nội bộ cho BE gọi)
+allowed_origins = [
+    origin.strip()
+    for origin in (settings.CORS_ALLOWED_ORIGINS or "").split(",")
+    if origin.strip()
+]
+if allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-# Đăng ký các Router
-app.include_router(tax_rule_routes.router)
-app.include_router(url_rule_routes.router)
-app.include_router(dependent_ocr_routes.router)
-app.include_router(system_config_routes.router)
-app.include_router(income_ocr_routes.router)
-app.include_router(certificate_ocr_routes.router)
-app.include_router(tax_chat.router)
-app.include_router(prompt_template_routes.router)
-app.include_router(ai_key_routes.router)
+# Đăng ký các Router - bắt buộc xác thực X-Internal-Token cho toàn bộ route /api/*
+# để chặn truy cập trực tiếp từ bên ngoài hoặc đi qua Gateway catch-all chưa gắn auth
+internal_auth_deps = [Depends(verify_internal_token)]
+app.include_router(tax_rule_routes.router, dependencies=internal_auth_deps)
+app.include_router(url_rule_routes.router, dependencies=internal_auth_deps)
+app.include_router(dependent_ocr_routes.router, dependencies=internal_auth_deps)
+app.include_router(system_config_routes.router, dependencies=internal_auth_deps)
+app.include_router(income_ocr_routes.router, dependencies=internal_auth_deps)
+app.include_router(certificate_ocr_routes.router, dependencies=internal_auth_deps)
+app.include_router(tax_chat.router, dependencies=internal_auth_deps)
+app.include_router(prompt_template_routes.router, dependencies=internal_auth_deps)
+app.include_router(ai_key_routes.router, dependencies=internal_auth_deps)
 
 
 @app.get("/", include_in_schema=False)
 def root():
-    """Tự động chuyển hướng từ trang chủ sang giao diện Swagger UI"""
-    return RedirectResponse(url="/docs")
+    """Chuyển hướng sang Swagger UI nếu bật docs, ngược lại trả health status"""
+    if settings.ENABLE_DOCS:
+        return RedirectResponse(url="/docs")
+    return {"status": "ok", "service": settings.APP_NAME}

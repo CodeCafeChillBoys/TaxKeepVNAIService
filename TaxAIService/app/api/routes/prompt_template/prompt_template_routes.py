@@ -3,6 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
+from app.core.auth import verify_internal_token
 from app.infrastructure.database import get_db
 from app.repositories.prompt_template.prompt_template_repository import PromptTemplateRepository
 from app.services.prompt_template.prompt_template_service import PromptTemplateService
@@ -14,7 +15,11 @@ from app.schemas.prompt_template.prompt_template_schema import (
     PromptTestRenderResponse
 )
 
-router = APIRouter(prefix="/api/prompt-templates", tags=["AI Prompt Templates (Admin)"])
+router = APIRouter(
+    prefix="/api/prompt-templates",
+    tags=["AI Prompt Templates (Admin)"],
+    dependencies=[Depends(verify_internal_token)],
+)
 
 
 def get_prompt_service(db: Session = Depends(get_db)) -> PromptTemplateService:
