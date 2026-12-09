@@ -32,14 +32,16 @@ class SystemConfigRepository(ISystemConfigRepository):
             )
         return query.first()
 
-    def get_all(self, active_only: bool = False) -> List[SystemConfig]:
-        """Lấy danh sách cấu hình (phục vụ màn hình Admin xem cấu hình)."""
+    def get_all(self, active_only: bool = False, include_deleted: bool = False) -> List[SystemConfig]:
+        """Lấy danh sách cấu hình (mặc định lọc bỏ các bản ghi đã xóa mềm)."""
         query = self.db.query(SystemConfig)
         if active_only:
             query = query.filter(
                 SystemConfig.is_active.is_(True),
                 SystemConfig.is_deleted.is_(False)
             )
+        elif not include_deleted:
+            query = query.filter(SystemConfig.is_deleted.is_(False))
         return query.order_by(SystemConfig.config_key.asc()).all()
 
     def get_float_value(self, config_key: str, default: float = 0.80) -> float:

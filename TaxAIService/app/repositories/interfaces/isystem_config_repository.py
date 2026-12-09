@@ -14,8 +14,8 @@ class ISystemConfigRepository(ABC):
         pass
 
     @abstractmethod
-    def get_all(self, active_only: bool = False) -> List[SystemConfig]:
-        """Lấy toàn bộ danh sách cấu hình (hỗ trợ trang Admin xem tất cả)."""
+    def get_all(self, active_only: bool = False, include_deleted: bool = False) -> List[SystemConfig]:
+        """Lấy toàn bộ danh sách cấu hình (mặc định lọc bỏ các bản ghi đã xóa mềm)."""
         pass
 
     @abstractmethod

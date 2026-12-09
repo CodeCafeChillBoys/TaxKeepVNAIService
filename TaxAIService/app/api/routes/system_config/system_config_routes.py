@@ -34,9 +34,10 @@ def get_config_service(db: Session = Depends(get_db)) -> SystemConfigService:
 )
 def get_all_configs(
     active_only: bool = Query(False, description="Chỉ lấy các cấu hình đang active và chưa xóa mềm"),
+    include_deleted: bool = Query(False, description="Bao gồm cả các cấu hình đã xóa mềm (mặc định ẩn)"),
     service: SystemConfigService = Depends(get_config_service)
 ):
-    return service.get_all_configs(active_only=active_only)
+    return service.get_all_configs(active_only=active_only, include_deleted=include_deleted)
 
 
 @exclude_from_coverage
@@ -82,9 +83,10 @@ def test_threshold_resolve(
 )
 def get_config_by_key(
     key: str,
+    include_deleted: bool = Query(False, description="Cho phép xem cả cấu hình đã xóa mềm (mặc định ẩn)"),
     service: SystemConfigService = Depends(get_config_service)
 ):
-    config = service.get_config_by_key(key)
+    config = service.get_config_by_key(key, include_deleted=include_deleted)
     if not config:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

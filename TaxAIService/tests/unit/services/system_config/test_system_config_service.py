@@ -182,11 +182,69 @@ def test_get_all_get_by_key_and_test_resolve_threshold():
     service = SystemConfigService(repo=mock_repo)
 
     assert service.get_all_configs(active_only=True) == ["cfg1"]
+    mock_repo.get_all.assert_called_once_with(active_only=True, include_deleted=False)
     assert service.get_config_by_key("KEY") == "cfg1"
 
     res = service.test_resolve_threshold("MEDICAL")
     assert res["resolved_threshold"] == 0.85
     assert res["category_code"] == "MEDICAL"
+
+
+def test_get_config_by_key_hides_soft_deleted_by_default():
+    mock_repo = MagicMock()
+    deleted_cfg = SystemConfig(config_key="DEL_KEY", is_deleted=True)
+    mock_repo.get_by_key.return_value = deleted_cfg
+    service = SystemConfigService(repo=mock_repo)
+
+    assert service.get_config_by_key("DEL_KEY") is None
+    assert service.get_config_by_key("DEL_KEY", include_deleted=True) == deleted_cfg
+
+
+def test_system_config_repository_get_all_excludes_soft_deleted_by_default():
+    from app.repositories.system_config.system_config_repository import SystemConfigRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_filtered = mock_query.filter.return_value
+    mock_filtered.order_by.return_value.all.return_value = []
+
+    repo = SystemConfigRepository(db=mock_db)
+    repo.get_all(active_only=False)
+
+    mock_db.query.assert_called_once_with(SystemConfig)
+    mock_query.filter.assert_called_once()
+    filter_expr = mock_query.filter.call_args[0][0]
+    assert filter_expr.compare(SystemConfig.is_deleted.is_(False))
+
+
+def test_system_config_repository_get_all_include_deleted():
+    from app.repositories.system_config.system_config_repository import SystemConfigRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_query.order_by.return_value.all.return_value = []
+
+    repo = SystemConfigRepository(db=mock_db)
+    repo.get_all(active_only=False, include_deleted=True)
+
+    mock_db.query.assert_called_once_with(SystemConfig)
+    mock_query.filter.assert_not_called()
+
+
+def test_system_config_repository_get_all_active_only_still_excludes_deleted():
+    from app.repositories.system_config.system_config_repository import SystemConfigRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_query.filter.return_value.order_by.return_value.all.return_value = []
+
+    repo = SystemConfigRepository(db=mock_db)
+    repo.get_all(active_only=True, include_deleted=True)
+
+    mock_query.filter.assert_called_once()
+    active_expr, deleted_expr = mock_query.filter.call_args[0]
+    assert active_expr.compare(SystemConfig.is_active.is_(True))
+    assert deleted_expr.compare(SystemConfig.is_deleted.is_(False))
 
 
 def test_seed_system_configs_idempotent():

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from typing import Optional
 from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -42,48 +43,54 @@ async def lifespan(app: FastAPI):
     await rabbitmq_client.close()
 
 
-app = FastAPI(
-    title=settings.APP_NAME,
-    version="1.0.0",
-    description="Tax AI Service - Bóc tách văn bản pháp luật và RAG hỏi đáp Luật Thuế",
-    lifespan=lifespan,
-    docs_url="/docs" if settings.ENABLE_DOCS else None,
-    redoc_url="/redoc" if settings.ENABLE_DOCS else None,
-    openapi_url="/openapi.json" if settings.ENABLE_DOCS else None,
-)
-
-# Chỉ mở CORS cho các origin được cấu hình tường minh (AI Service là dịch vụ nội bộ cho BE gọi)
-allowed_origins = [
-    origin.strip()
-    for origin in (settings.CORS_ALLOWED_ORIGINS or "").split(",")
-    if origin.strip()
-]
-if allowed_origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+def create_app(enable_docs: Optional[bool] = None) -> FastAPI:
+    docs_enabled = settings.ENABLE_DOCS if enable_docs is None else enable_docs
+    application = FastAPI(
+        title=settings.APP_NAME,
+        version="1.0.0",
+        description="Tax AI Service - Bóc tách văn bản pháp luật và RAG hỏi đáp Luật Thuế",
+        lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
-# Đăng ký các Router - bắt buộc xác thực X-Internal-Token cho toàn bộ route /api/*
-# để chặn truy cập trực tiếp từ bên ngoài hoặc đi qua Gateway catch-all chưa gắn auth
-internal_auth_deps = [Depends(verify_internal_token)]
-app.include_router(tax_rule_routes.router, dependencies=internal_auth_deps)
-app.include_router(url_rule_routes.router, dependencies=internal_auth_deps)
-app.include_router(dependent_ocr_routes.router, dependencies=internal_auth_deps)
-app.include_router(system_config_routes.router, dependencies=internal_auth_deps)
-app.include_router(income_ocr_routes.router, dependencies=internal_auth_deps)
-app.include_router(certificate_ocr_routes.router, dependencies=internal_auth_deps)
-app.include_router(tax_chat.router, dependencies=internal_auth_deps)
-app.include_router(prompt_template_routes.router, dependencies=internal_auth_deps)
-app.include_router(ai_key_routes.router, dependencies=internal_auth_deps)
+    # Chỉ mở CORS cho các origin được cấu hình tường minh (AI Service là dịch vụ nội bộ cho BE gọi)
+    allowed_origins = [
+        origin.strip()
+        for origin in (settings.CORS_ALLOWED_ORIGINS or "").split(",")
+        if origin.strip()
+    ]
+    if allowed_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=allowed_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    # Đăng ký các Router - bắt buộc xác thực X-Internal-Token cho toàn bộ route /api/*
+    # để chặn truy cập trực tiếp từ bên ngoài hoặc đi qua Gateway catch-all chưa gắn auth
+    internal_auth_deps = [Depends(verify_internal_token)]
+    application.include_router(tax_rule_routes.router, dependencies=internal_auth_deps)
+    application.include_router(url_rule_routes.router, dependencies=internal_auth_deps)
+    application.include_router(dependent_ocr_routes.router, dependencies=internal_auth_deps)
+    application.include_router(system_config_routes.router, dependencies=internal_auth_deps)
+    application.include_router(income_ocr_routes.router, dependencies=internal_auth_deps)
+    application.include_router(certificate_ocr_routes.router, dependencies=internal_auth_deps)
+    application.include_router(tax_chat.router, dependencies=internal_auth_deps)
+    application.include_router(prompt_template_routes.router, dependencies=internal_auth_deps)
+    application.include_router(ai_key_routes.router, dependencies=internal_auth_deps)
+
+    @application.get("/", include_in_schema=False)
+    def root():
+        """Chuyển hướng sang Swagger UI nếu bật docs, ngược lại trả health status"""
+        if docs_enabled:
+            return RedirectResponse(url="/docs")
+        return {"status": "ok", "service": settings.APP_NAME}
+
+    return application
 
 
-@app.get("/", include_in_schema=False)
-def root():
-    """Chuyển hướng sang Swagger UI nếu bật docs, ngược lại trả health status"""
-    if settings.ENABLE_DOCS:
-        return RedirectResponse(url="/docs")
-    return {"status": "ok", "service": settings.APP_NAME}
+app = create_app()
