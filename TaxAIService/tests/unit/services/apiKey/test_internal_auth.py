@@ -3,8 +3,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.auth import INTERNAL_TOKEN_HEADER
+from app.core.config import Settings
 from app.infrastructure.database import get_db
-from app.main import app
+from app.main import app, create_app
 
 
 PROTECTED_GET_ENDPOINTS = [
@@ -39,11 +40,13 @@ def client():
         app.dependency_overrides.pop(get_db, None)
 
 
-def test_public_docs_and_openapi_are_disabled_by_default(client):
-    assert client.get("/docs").status_code == 404
-    assert client.get("/redoc").status_code == 404
-    assert client.get("/openapi.json").status_code == 404
-    root_resp = client.get("/")
+def test_public_docs_and_openapi_are_disabled_by_default():
+    assert Settings.model_fields["ENABLE_DOCS"].default is False
+    default_client = TestClient(create_app(enable_docs=False))
+    assert default_client.get("/docs").status_code == 404
+    assert default_client.get("/redoc").status_code == 404
+    assert default_client.get("/openapi.json").status_code == 404
+    root_resp = default_client.get("/")
     assert root_resp.status_code == 200
     assert root_resp.json()["status"] == "ok"
 
