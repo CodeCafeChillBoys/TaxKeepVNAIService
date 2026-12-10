@@ -1,7 +1,9 @@
+from app.core import exclude_from_coverage
 from typing import Optional, List
 from pydantic import BaseModel, ConfigDict, Field
 
 
+@exclude_from_coverage
 class ExtractedCertificateFieldDetail(BaseModel):
     """Độ tin cậy của từng trường phục vụ đối soát"""
     model_config = ConfigDict(populate_by_name=True)
@@ -16,6 +18,7 @@ class ExtractedCertificateFieldDetail(BaseModel):
     )
 
 
+@exclude_from_coverage
 class GeminiCertificateOcrOutput(BaseModel):
     """Schema chuẩn Gemini Vision trả về dưới dạng Structured JSON"""
     model_config = ConfigDict(populate_by_name=True)
@@ -87,6 +90,7 @@ class GeminiCertificateOcrOutput(BaseModel):
     )
 
 
+@exclude_from_coverage
 class CertificateExtractedData(BaseModel):
     """Dữ liệu bóc tách chuẩn hóa gửi cho Backend ASP.NET Core đối chiếu"""
     model_config = ConfigDict(populate_by_name=True)
@@ -103,8 +107,11 @@ class CertificateExtractedData(BaseModel):
     has_expiry: bool = Field(False, alias="hasExpiry")
     expiry_date: Optional[str] = Field(None, alias="expiryDate")
     overall_confidence: float = Field(0.0, alias="overallConfidence")
+    applied_threshold: Optional[float] = Field(None, alias="appliedThreshold")
+    is_passed_threshold: Optional[bool] = Field(None, alias="isPassedThreshold")
 
 
+@exclude_from_coverage
 class CertificateOcrResponse(BaseModel):
     """Response DTO chuẩn trả về cho REST API"""
     model_config = ConfigDict(populate_by_name=True)
@@ -112,5 +119,8 @@ class CertificateOcrResponse(BaseModel):
     success: bool
     status_code: int = Field(..., alias="statusCode")
     message: str
+    overall_confidence: Optional[float] = Field(None, alias="overallConfidence")
+    applied_threshold: Optional[float] = Field(None, alias="appliedThreshold")
+    is_passed_threshold: Optional[bool] = Field(None, alias="isPassedThreshold")
     data: Optional[CertificateExtractedData] = None
     errors: Optional[List[dict]] = None

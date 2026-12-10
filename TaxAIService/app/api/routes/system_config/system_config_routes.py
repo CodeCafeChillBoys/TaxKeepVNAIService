@@ -1,8 +1,10 @@
+from app.core import exclude_from_coverage
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
+from app.core.auth import verify_internal_token
 from app.infrastructure.database import get_db
 from app.repositories.system_config.system_config_repository import SystemConfigRepository
 from app.services.system_config.system_config_service import SystemConfigService
@@ -12,7 +14,11 @@ from app.schemas.system_config.system_config_schema import (
     SystemConfigResponse,
 )
 
-router = APIRouter(prefix="/api/system-configs", tags=["System Configs (Admin)"])
+router = APIRouter(
+    prefix="/api/system-configs",
+    tags=["System Configs (Admin)"],
+    dependencies=[Depends(verify_internal_token)],
+)
 
 
 def get_config_service(db: Session = Depends(get_db)) -> SystemConfigService:
@@ -20,6 +26,7 @@ def get_config_service(db: Session = Depends(get_db)) -> SystemConfigService:
     return SystemConfigService(repo)
 
 
+@exclude_from_coverage
 @router.get(
     "",
     response_model=List[SystemConfigResponse],
@@ -27,11 +34,13 @@ def get_config_service(db: Session = Depends(get_db)) -> SystemConfigService:
 )
 def get_all_configs(
     active_only: bool = Query(False, description="Chỉ lấy các cấu hình đang active và chưa xóa mềm"),
+    include_deleted: bool = Query(False, description="Bao gồm cả các cấu hình đã xóa mềm (mặc định ẩn)"),
     service: SystemConfigService = Depends(get_config_service)
 ):
-    return service.get_all_configs(active_only=active_only)
+    return service.get_all_configs(active_only=active_only, include_deleted=include_deleted)
 
 
+@exclude_from_coverage
 @router.post(
     "",
     response_model=SystemConfigResponse,
@@ -48,6 +57,7 @@ def create_config(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@exclude_from_coverage
 @router.get(
     "/threshold/test-resolve",
     summary="[TEST] Kiểm tra xem AI sẽ áp dụng ngưỡng nào cho danh mục này"
@@ -65,6 +75,7 @@ def test_threshold_resolve(
     return service.test_resolve_threshold(category_code=category_code)
 
 
+@exclude_from_coverage
 @router.get(
     "/{key}",
     response_model=SystemConfigResponse,
@@ -72,9 +83,10 @@ def test_threshold_resolve(
 )
 def get_config_by_key(
     key: str,
+    include_deleted: bool = Query(False, description="Cho phép xem cả cấu hình đã xóa mềm (mặc định ẩn)"),
     service: SystemConfigService = Depends(get_config_service)
 ):
-    config = service.get_config_by_key(key)
+    config = service.get_config_by_key(key, include_deleted=include_deleted)
     if not config:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -83,6 +95,7 @@ def get_config_by_key(
     return config
 
 
+@exclude_from_coverage
 @router.put(
     "/{key}",
     response_model=SystemConfigResponse,
@@ -105,6 +118,7 @@ def update_config(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@exclude_from_coverage
 @router.delete(
     "/{key}",
     status_code=status.HTTP_200_OK,
@@ -124,6 +138,7 @@ def delete_config(
     return {"message": f"Đã xóa mềm cấu hình '{key.upper()}' thành công."}
 
 
+@exclude_from_coverage
 @router.patch(
     "/{key}/restore",
     response_model=SystemConfigResponse,

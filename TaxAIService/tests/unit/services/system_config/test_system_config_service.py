@@ -182,8 +182,103 @@ def test_get_all_get_by_key_and_test_resolve_threshold():
     service = SystemConfigService(repo=mock_repo)
 
     assert service.get_all_configs(active_only=True) == ["cfg1"]
+    mock_repo.get_all.assert_called_once_with(active_only=True, include_deleted=False)
     assert service.get_config_by_key("KEY") == "cfg1"
 
     res = service.test_resolve_threshold("MEDICAL")
     assert res["resolved_threshold"] == 0.85
     assert res["category_code"] == "MEDICAL"
+
+
+def test_get_config_by_key_hides_soft_deleted_by_default():
+    mock_repo = MagicMock()
+    deleted_cfg = SystemConfig(config_key="DEL_KEY", is_deleted=True)
+    mock_repo.get_by_key.return_value = deleted_cfg
+    service = SystemConfigService(repo=mock_repo)
+
+    assert service.get_config_by_key("DEL_KEY") is None
+    assert service.get_config_by_key("DEL_KEY", include_deleted=True) == deleted_cfg
+
+
+def test_system_config_repository_get_all_excludes_soft_deleted_by_default():
+    from app.repositories.system_config.system_config_repository import SystemConfigRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_filtered = mock_query.filter.return_value
+    mock_filtered.order_by.return_value.all.return_value = []
+
+    repo = SystemConfigRepository(db=mock_db)
+    repo.get_all(active_only=False)
+
+    mock_db.query.assert_called_once_with(SystemConfig)
+    mock_query.filter.assert_called_once()
+    filter_expr = mock_query.filter.call_args[0][0]
+    assert filter_expr.compare(SystemConfig.is_deleted.is_(False))
+
+
+def test_system_config_repository_get_all_include_deleted():
+    from app.repositories.system_config.system_config_repository import SystemConfigRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_query.order_by.return_value.all.return_value = []
+
+    repo = SystemConfigRepository(db=mock_db)
+    repo.get_all(active_only=False, include_deleted=True)
+
+    mock_db.query.assert_called_once_with(SystemConfig)
+    mock_query.filter.assert_not_called()
+
+
+def test_system_config_repository_get_all_active_only_still_excludes_deleted():
+    from app.repositories.system_config.system_config_repository import SystemConfigRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_query.filter.return_value.order_by.return_value.all.return_value = []
+
+    repo = SystemConfigRepository(db=mock_db)
+    repo.get_all(active_only=True, include_deleted=True)
+
+    mock_query.filter.assert_called_once()
+    active_expr, deleted_expr = mock_query.filter.call_args[0]
+    assert active_expr.compare(SystemConfig.is_active.is_(True))
+    assert deleted_expr.compare(SystemConfig.is_deleted.is_(False))
+
+
+def test_seed_system_configs_idempotent():
+    from app.scripts.seed_system_configs import seed_system_configs, SEED_SYSTEM_CONFIGS
+
+    mock_db = MagicMock()
+    # First run: nothing exists -> should add all
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+
+    added = seed_system_configs(db=mock_db)
+    assert added == len(SEED_SYSTEM_CONFIGS)
+    assert mock_db.commit.called
+
+    # Verify key document categories exist in SEED_SYSTEM_CONFIGS
+    keys = {c["config_key"] for c in SEED_SYSTEM_CONFIGS}
+    assert "AI_CONFIDENCE_THRESHOLD" in keys
+    assert "CRUCIAL_EXTRACTION_FIELDS" in keys
+    assert "MEDICAL_STATEMENT_AMOUNT_TOLERANCE" in keys
+    assert "THRESHOLD_MEDICAL_RECEIPT" in keys
+    assert "THRESHOLD_MEDICAL_COST_STATEMENT" in keys
+    assert "THRESHOLD_EDUCATION_RECEIPT" in keys
+    assert "THRESHOLD_DONATION_RECEIPT" in keys
+    assert "THRESHOLD_WITHHOLDING_VOUCHER" in keys
+    assert "THRESHOLD_VAT_INVOICE" in keys
+    assert "THRESHOLD_SALES_INVOICE" in keys
+    assert "THRESHOLD_INCOME_PAYSLIP" in keys
+    assert "THRESHOLD_CITIZEN_ID" in keys
+    assert "THRESHOLD_BIRTH_CERTIFICATE" in keys
+    assert "THRESHOLD_STUDENT_CARD" in keys
+    assert "THRESHOLD_DISABILITY_CERTIFICATE" in keys
+    assert "THRESHOLD_MARRIAGE_CERTIFICATE" in keys
+    assert "THRESHOLD_EXPERT_CERTIFICATE" in keys
+    assert "THRESHOLD_TAX_AGENT" in keys
+    assert "THRESHOLD_CPA" in keys
+    assert "THRESHOLD_ACCOUNTANT" in keys
+    assert "THRESHOLD_CHIEF_ACCOUNTANT" in keys
+

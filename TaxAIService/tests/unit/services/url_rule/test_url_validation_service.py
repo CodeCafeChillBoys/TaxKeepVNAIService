@@ -218,3 +218,42 @@ def test_delete_rule_success():
 
     assert service.delete_rule(rule_id) is True
     mock_repo.delete.assert_called_once_with(existing_rule)
+
+
+def test_url_rule_repository_get_all_excludes_soft_deleted():
+    """UrlRuleRepository.get_all() luôn lọc các bản ghi chưa bị xóa mềm (is_deleted IS FALSE)."""
+    from app.repositories.url_rule.url_rule_repository import UrlRuleRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_filtered = mock_query.filter.return_value
+    mock_filtered.order_by.return_value.all.return_value = []
+
+    repo = UrlRuleRepository(db=mock_db)
+    repo.get_all(active_only=False)
+
+    mock_db.query.assert_called_once_with(UrlValidationRule)
+    mock_query.filter.assert_called_once()
+    filter_expr = mock_query.filter.call_args[0][0]
+    assert filter_expr.compare(UrlValidationRule.is_deleted.is_(False))
+    mock_filtered.filter.assert_not_called()
+
+
+def test_url_rule_repository_get_all_active_only_filters_both():
+    """Khi active_only=True, UrlRuleRepository.get_all() lọc cả is_deleted IS FALSE và is_active IS TRUE."""
+    from app.repositories.url_rule.url_rule_repository import UrlRuleRepository
+
+    mock_db = MagicMock()
+    mock_query = mock_db.query.return_value
+    mock_not_deleted = mock_query.filter.return_value
+    mock_active = mock_not_deleted.filter.return_value
+    mock_active.order_by.return_value.all.return_value = []
+
+    repo = UrlRuleRepository(db=mock_db)
+    repo.get_all(active_only=True)
+
+    mock_db.query.assert_called_once_with(UrlValidationRule)
+    deleted_expr = mock_query.filter.call_args[0][0]
+    active_expr = mock_not_deleted.filter.call_args[0][0]
+    assert deleted_expr.compare(UrlValidationRule.is_deleted.is_(False))
+    assert active_expr.compare(UrlValidationRule.is_active.is_(True))

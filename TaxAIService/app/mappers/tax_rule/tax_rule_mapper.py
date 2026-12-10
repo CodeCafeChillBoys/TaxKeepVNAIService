@@ -1,10 +1,86 @@
 import json
+import re
+import unicodedata
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from app.models.tax_rule_set import TaxRuleSet
 from app.models.tax_rule import TaxRule
 from app.models.dependent_rule import DependentRule
-from app.enum import TaxRuleStatus
+from app.models.dependent_rule_document import DependentRuleDocument
+from app.enum import TaxRuleStatus, RequiredDocumentType
+
+
+def to_snake_case_code(text: Any) -> str:
+    """
+    Chuyển chuỗi bất kỳ thành mã định danh chuẩn UPPER_SNAKE_CASE.
+    Ví dụ: 'BIRTH CERTIFICATE' -> 'BIRTH_CERTIFICATE'
+    """
+    if not text:
+        return ""
+    raw = str(text).strip()
+    # Loại bỏ dấu tiếng Việt (nếu có)
+    norm = unicodedata.normalize("NFD", raw)
+    norm = "".join(c for c in norm if unicodedata.category(c) != "Mn")
+    norm = norm.replace("đ", "d").replace("Đ", "D")
+    # Thay thế khoảng trắng và ký tự đặc biệt bằng dấu gạch dưới
+    snake = re.sub(r"[^a-zA-Z0-9]+", "_", norm).strip("_").upper()
+    return snake
+
+
+def normalize_document_type(raw_type: Any) -> str:
+    """
+    Chuẩn hóa mã định danh loại giấy tờ:
+    - Nếu khớp với Enum RequiredDocumentType thì lấy giá trị Enum.
+    - Hỗ trợ các viết tắt CCCD/CMND thông dụng.
+    - Nếu là mã mới do Admin cấu hình trên UI/DB hoặc AI sinh từ luật mới: giữ nguyên mã UPPER_SNAKE_CASE.
+    """
+    if not raw_type:
+        return RequiredDocumentType.OTHER.value
+    cleaned = to_snake_case_code(raw_type)
+    if not cleaned:
+        return RequiredDocumentType.OTHER.value
+    if cleaned in ("CCCD", "CMND", "CCCD_FRONT", "CCCD_BACK", "CCCD_BOTH"):
+        return RequiredDocumentType.CITIZEN_ID.value
+    if cleaned == "DISABILITY_CERT":
+        return RequiredDocumentType.DISABILITY_CERTIFICATE.value
+    try:
+        return RequiredDocumentType(cleaned).value
+    except ValueError:
+        return cleaned
+
+
+def normalize_dependent_type(raw_type: Any) -> str:
+    """Chuẩn hóa mã nhóm người phụ thuộc về dạng UPPER_SNAKE_CASE chuẩn."""
+    if not raw_type:
+        return "OTHER_HELPLESS"
+    cleaned = to_snake_case_code(raw_type)
+    return cleaned if cleaned else "OTHER_HELPLESS"
+
+
+def normalize_relationship(raw_rel: Any) -> Optional[str]:
+    """Chuẩn hóa mã quan hệ người phụ thuộc (CHILD, SPOUSE, PARENT, OTHER_DEPENDENT)."""
+    if not raw_rel:
+        return None
+    cleaned = to_snake_case_code(raw_rel)
+    if not cleaned:
+        return None
+    if cleaned in ("CON", "CHILD"):
+        return "CHILD"
+    if cleaned in ("VO_CHONG", "SPOUSE", "HUSBAND", "WIFE"):
+        return "SPOUSE"
+    if cleaned in ("CHA_ME", "PARENT", "FATHER", "MOTHER"):
+        return "PARENT"
+    if cleaned in ("KHAC", "OTHER", "OTHER_DEPENDENT"):
+        return "OTHER_DEPENDENT"
+    return cleaned
+
+
+def normalize_alternative_group(raw_group: Any) -> Optional[str]:
+    """Chuẩn hóa mã nhóm giấy tờ thay thế nhau dạng UPPER_SNAKE_CASE (hoặc None)."""
+    if not raw_group:
+        return None
+    cleaned = to_snake_case_code(raw_group)
+    return cleaned if cleaned else None
 
 
 def parse_condition(cond_val: Any) -> Any:
@@ -62,13 +138,25 @@ def format_tax_rule_data(
                 "ruleId": str(dep.rule_id) if dep.rule_id else None,
                 "ruleSetId": str(dep.rule_set_id or rule_set.rule_set_id),
                 "dependentType": dep.dependent_type,
+                "relationship": getattr(dep, "relationship", None) or (dep.get("relationship") if isinstance(dep, dict) else None),
                 "name": dep.name,
                 "maxAge": dep.max_age,
                 "maxMonthlyIncome": dep.max_monthly_income,
                 "isStudying": dep.is_studying,
                 "isDisabled": dep.is_disabled,
                 "conditions": parse_condition(dep.conditions),
-                "requiredDocuments": dep.required_documents or [],
+                "requiredDocuments": [
+                    {
+                        "id": str(doc.id) if hasattr(doc, "id") and doc.id else None,
+                        "dependentRuleId": str(doc.dependent_rule_id) if hasattr(doc, "dependent_rule_id") and doc.dependent_rule_id else str(dep.id),
+                        "docType": doc.doc_type if hasattr(doc, "doc_type") else (doc.get("docType") or doc.get("doc_type")),
+                        "name": doc.name if hasattr(doc, "name") else doc.get("name"),
+                        "isMandatory": doc.is_mandatory if hasattr(doc, "is_mandatory") else doc.get("isMandatory", doc.get("is_mandatory", True)),
+                        "alternativeGroup": (getattr(doc, "alternative_group", None) if not isinstance(doc, dict) else (doc.get("alternativeGroup") or doc.get("alternative_group"))) or None,
+                        "description": doc.description if hasattr(doc, "description") else doc.get("description")
+                    }
+                    for doc in (dep.required_documents or [])
+                ],
                 "status": dep.status
             }
             for dep in dep_rules
@@ -148,7 +236,8 @@ def build_tax_rule_models(
 
         if isinstance(cond_data, dict) and "eligibility" in cond_data:
             for elig in cond_data.get("eligibility", []):
-                dep_type = elig.get("type", "OTHER")
+                dep_type = normalize_dependent_type(elig.get("type", "OTHER"))
+                dep_rel = normalize_relationship(elig.get("relationship"))
                 dep_name = elig.get("name") or elig.get("type", "Người phụ thuộc")
                 max_age = elig.get("maxAge")
                 max_inc = elig.get("maxMonthlyIncome")
@@ -161,15 +250,33 @@ def build_tax_rule_models(
                 dep_rule = DependentRule(
                     rule_id=rule_obj.rule_id,
                     dependent_type=dep_type,
+                    relationship=dep_rel,
                     name=dep_name,
                     max_age=int(max_age) if max_age is not None else None,
                     max_monthly_income=float(max_inc) if max_inc is not None else None,
                     is_studying=is_stud,
                     is_disabled=is_dis,
                     conditions=conds_str,
-                    required_documents=required_docs,
                     status=TaxRuleStatus.DRAFT.value
                 )
+                if required_docs:
+                    for rdoc in required_docs:
+                        doc_dict = rdoc if isinstance(rdoc, dict) else (rdoc.model_dump() if hasattr(rdoc, "model_dump") else {})
+                        doc_type = normalize_document_type(doc_dict.get("docType") or doc_dict.get("doc_type"))
+                        doc_name = doc_dict.get("name") or doc_type
+                        is_mand = bool(doc_dict.get("isMandatory", doc_dict.get("is_mandatory", True)))
+                        alt_group = normalize_alternative_group(doc_dict.get("alternativeGroup") or doc_dict.get("alternative_group"))
+                        doc_desc = doc_dict.get("description")
+                        doc_obj = DependentRuleDocument(
+                            dependent_rule_id=dep_rule.id,
+                            doc_type=doc_type,
+                            name=doc_name,
+                            is_mandatory=is_mand,
+                            alternative_group=alt_group,
+                            description=doc_desc
+                        )
+                        dep_rule.required_documents.append(doc_obj)
+
                 rule_obj.dependent_rules.append(dep_rule)
                 dependent_rules_to_create.append(dep_rule)
 

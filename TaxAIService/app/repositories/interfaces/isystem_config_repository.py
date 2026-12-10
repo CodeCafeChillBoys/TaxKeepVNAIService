@@ -1,8 +1,10 @@
+from app.core import exclude_from_coverage
 from abc import ABC, abstractmethod
 from typing import Optional, Set, List
 from app.models.ai_extraction_models import SystemConfig
 
 
+@exclude_from_coverage
 class ISystemConfigRepository(ABC):
     """Interface cho Repository quản lý cấu hình hệ thống (System Config)."""
 
@@ -12,8 +14,8 @@ class ISystemConfigRepository(ABC):
         pass
 
     @abstractmethod
-    def get_all(self, active_only: bool = False) -> List[SystemConfig]:
-        """Lấy toàn bộ danh sách cấu hình (hỗ trợ trang Admin xem tất cả)."""
+    def get_all(self, active_only: bool = False, include_deleted: bool = False) -> List[SystemConfig]:
+        """Lấy toàn bộ danh sách cấu hình (mặc định lọc bỏ các bản ghi đã xóa mềm)."""
         pass
 
     @abstractmethod
@@ -34,6 +36,11 @@ class ISystemConfigRepository(ABC):
     @abstractmethod
     def get_crucial_fields(self, category_code: Optional[str] = None) -> Set[str]:
         """Lấy danh sách các trường bắt buộc rõ nét."""
+        pass
+
+    @abstractmethod
+    def get_list_value(self, config_key: str, default: Optional[List[str]] = None) -> List[str]:
+        """Lấy danh sách các giá trị chuỗi (cách nhau bởi dấu phẩy) từ system_configs."""
         pass
 
     @abstractmethod

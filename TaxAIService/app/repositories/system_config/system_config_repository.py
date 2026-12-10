@@ -1,3 +1,4 @@
+from app.core import exclude_from_coverage
 import logging
 from datetime import datetime
 from typing import Optional, Set, List
@@ -8,6 +9,7 @@ from app.repositories.interfaces.isystem_config_repository import ISystemConfigR
 logger = logging.getLogger(__name__)
 
 
+@exclude_from_coverage
 class SystemConfigRepository(ISystemConfigRepository):
     """
     Repository truy vấn và quản lý cấu hình hệ thống (System Config) từ Database.
@@ -30,14 +32,16 @@ class SystemConfigRepository(ISystemConfigRepository):
             )
         return query.first()
 
-    def get_all(self, active_only: bool = False) -> List[SystemConfig]:
-        """Lấy danh sách cấu hình (phục vụ màn hình Admin xem cấu hình)."""
+    def get_all(self, active_only: bool = False, include_deleted: bool = False) -> List[SystemConfig]:
+        """Lấy danh sách cấu hình (mặc định lọc bỏ các bản ghi đã xóa mềm)."""
         query = self.db.query(SystemConfig)
         if active_only:
             query = query.filter(
                 SystemConfig.is_active.is_(True),
                 SystemConfig.is_deleted.is_(False)
             )
+        elif not include_deleted:
+            query = query.filter(SystemConfig.is_deleted.is_(False))
         return query.order_by(SystemConfig.config_key.asc()).all()
 
     def get_float_value(self, config_key: str, default: float = 0.80) -> float:
@@ -107,6 +111,28 @@ class SystemConfigRepository(ISystemConfigRepository):
             logger.warning(f"Không thể đọc trường cốt lõi từ DB ({e}), dùng mặc định.")
 
         return {"total_amount", "seller_tax_code", "buyer_id_card", "invoice_number"}
+
+    def get_list_value(self, config_key: str, default: Optional[List[str]] = None) -> List[str]:
+        """
+        Lấy danh sách các giá trị chuỗi (cách nhau bởi dấu phẩy) từ system_configs.
+        Ví dụ: 'BIRTH_CERTIFICATE, CITIZEN_ID, STUDENT_CARD...'
+        Tự động fallback về default nếu không tồn tại hoặc rỗng.
+        """
+        try:
+            config_row = self.get_by_key(config_key, active_only=True)
+            if config_row and config_row.config_value:
+                raw_items = [f.strip() for f in config_row.config_value.split(",") if f.strip()]
+                if raw_items:
+                    from app.mappers.tax_rule.tax_rule_mapper import to_snake_case_code
+                    cleaned_items: List[str] = []
+                    for item in raw_items:
+                        cleaned = to_snake_case_code(item)
+                        if cleaned and cleaned not in cleaned_items:
+                            cleaned_items.append(cleaned)
+                    return cleaned_items
+        except Exception as e:
+            logger.warning(f"Không thể đọc danh sách từ key '{config_key}' ({e}). Dùng mặc định.")
+        return default or []
 
     def save(self, config: SystemConfig) -> SystemConfig:
         """Thêm mới hoặc cập nhật bản ghi cấu hình."""

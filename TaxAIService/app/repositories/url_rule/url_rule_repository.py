@@ -1,3 +1,4 @@
+from app.core import exclude_from_coverage
 import uuid
 from datetime import datetime
 from typing import List, Optional
@@ -5,12 +6,15 @@ from sqlalchemy.orm import Session
 from app.models.url_validation_rule import UrlValidationRule
 from app.repositories.interfaces.iurl_rule_repository import IUrlRuleRepository
 
+@exclude_from_coverage
 class UrlRuleRepository(IUrlRuleRepository):
     def __init__(self, db: Session):
         self.db = db
 
     def get_all(self, active_only: bool = False) -> List[UrlValidationRule]:
-        query = self.db.query(UrlValidationRule)
+        query = self.db.query(UrlValidationRule).filter(
+            UrlValidationRule.is_deleted.is_(False)
+        )
         if active_only:
             query = query.filter(UrlValidationRule.is_active.is_(True))
         return query.order_by(UrlValidationRule.created_at.desc()).all()

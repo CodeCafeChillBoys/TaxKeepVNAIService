@@ -11,8 +11,13 @@ from app.schemas.ocr import (
     ConfidenceScores, 
     ThresholdValidationResult
 )
-from app.prompts.ocr import build_dependent_ocr_prompt, OCR_DEPENDENT_DOCUMENT_SYSTEM_PROMPT
+from app.prompts.ocr.ocr_prompts import (
+    DEPENDENT_OCR_SYSTEM_PROMPT_TEMPLATE,
+    build_dependent_rules_text,
+)
 from app.repositories.interfaces.isystem_config_repository import ISystemConfigRepository
+from app.services.prompt_template.prompt_template_service import PromptTemplateService
+from app.services.apiKey.ai_key_manager import AiKeyManager
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +69,17 @@ def evaluate_dynamic_threshold(
 
 
 class DependentOcrService:
-    def __init__(self, repo: Optional[ISystemConfigRepository] = None):
+    def __init__(
+        self, 
+        repo: Optional[ISystemConfigRepository] = None,
+        prompt_service: Optional[PromptTemplateService] = None
+    ):
         # Khởi tạo GenAI client với API Key từ config
-        self.client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        self.client = genai.Client(api_key=settings.GEMINI_API_KEY) if settings.GEMINI_API_KEY else None
         # Sử dụng gemini-2.5-flash hoặc gemini-2.0-flash để tốc độ nhanh và chi phí rẻ nhất
-        self.model = settings.GEMINI_MODEL 
+        self.model = settings.GEMINI_OCR_MODEL
         self.repo = repo
+        self.prompt_service = prompt_service
 
     def extract_document(
         self, 
@@ -95,18 +105,37 @@ class DependentOcrService:
                 )
 
             # 2. Xây dựng prompt động dựa trên rules của Admin truyền vào (nếu có)
-            prompt = build_dependent_ocr_prompt(target_group=target_group, rules=rules)
-            contents.append(prompt)
+            rules_text = build_dependent_rules_text(target_group, rules)
+
+            if self.prompt_service:
+                system_instruction = self.prompt_service.get_rendered_prompt(
+                    prompt_key="PROMPT_DEPENDENT_OCR",
+                    default_template=DEPENDENT_OCR_SYSTEM_PROMPT_TEMPLATE,
+                    params={"dependent_rules_text": rules_text}
+                )
+            else:
+                system_instruction = DEPENDENT_OCR_SYSTEM_PROMPT_TEMPLATE.replace(
+                    "{dependent_rules_text}", rules_text
+                )
+
 
             # 3. Gọi Gemini API với Structured JSON Output
-            response = self.client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=OcrExtractionResponse,
-                    temperature=0.0 # Bắt buộc để 0.0 để loại bỏ sáng tạo/ảo giác
+            def _call_gemini(client, model):
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        http_options=types.HttpOptions(api_version="v1beta"),
+                        system_instruction=system_instruction,
+                        response_mime_type="application/json",
+                        response_schema=OcrExtractionResponse,
+                        temperature=0.0 # Bắt buộc để 0.0 để loại bỏ sáng tạo/ảo giác
+                    )
                 )
+
+            db_session = self.repo.db if self.repo and hasattr(self.repo, "db") else None
+            response = AiKeyManager.execute_with_failover(
+                db_session, _call_gemini, default_client=self.client, model=self.model
             )
 
             raw_text = (response.text or "").strip()
@@ -120,8 +149,9 @@ class DependentOcrService:
             if result.data:
                 # Nếu không truyền trực tiếp hoặc truyền <= 0 (do Swagger UI điền 0), tự động lấy từ DB system_configs
                 if applied_threshold is None or applied_threshold <= 0:
+                    doc_type = getattr(result.data, "document_type", None)
                     if self.repo:
-                        applied_threshold = self.repo.get_system_threshold()
+                        applied_threshold = self.repo.get_system_threshold(category_code=doc_type)
                     else:
                         applied_threshold = 0.80
                 # Tính trung bình cộng và thẩm định ngưỡng
@@ -131,6 +161,9 @@ class DependentOcrService:
                         applied_threshold=applied_threshold
                     )
                     result.data.threshold_validation = threshold_res
+                    result.data.overall_confidence = threshold_res.overall_confidence
+                    result.data.applied_threshold = threshold_res.applied_threshold
+                    result.data.is_passed_threshold = threshold_res.is_passed_threshold
 
                     # Cảnh báo nếu không đạt ngưỡng
                     if not threshold_res.is_passed_threshold:

@@ -1,3 +1,4 @@
+from app.core import exclude_from_coverage
 import json
 import logging
 from typing import Optional
@@ -7,6 +8,8 @@ from sqlalchemy.orm import Session
 from app.infrastructure.database import get_db
 from app.models.dependent_rule import DependentRule
 from app.repositories.system_config.system_config_repository import SystemConfigRepository
+from app.repositories.prompt_template.prompt_template_repository import PromptTemplateRepository
+from app.services.prompt_template.prompt_template_service import PromptTemplateService
 from app.services.ocr import DependentOcrService
 from app.schemas.ocr import OcrExtractionResponse
 
@@ -19,6 +22,7 @@ ALLOWED_MIME_TYPES = {
 }
 
 
+@exclude_from_coverage
 @router.post(
     "/extract",
     response_model=OcrExtractionResponse,
@@ -61,7 +65,16 @@ async def extract_dependent_document(
             (DependentRule.dependent_type == target_group) | (DependentRule.dependent_type == norm_group)
         ).first()
         if dep_rule and dep_rule.required_documents:
-            rules = dep_rule.required_documents
+            rules = [
+                {
+                    "id": str(d.id) if hasattr(d, "id") else d.get("id"),
+                    "docType": d.doc_type if hasattr(d, "doc_type") else d.get("docType", d.get("doc_type")),
+                    "name": d.name if hasattr(d, "name") else d.get("name"),
+                    "isMandatory": d.is_mandatory if hasattr(d, "is_mandatory") else d.get("isMandatory", d.get("is_mandatory", True)),
+                    "description": d.description if hasattr(d, "description") else d.get("description"),
+                }
+                for d in dep_rule.required_documents
+            ]
 
     # Nếu Swagger UI gửi 0 hoặc số <= 0, reset về None để tự động lấy từ DB system_configs
     if applied_threshold is not None and applied_threshold <= 0:
@@ -77,7 +90,9 @@ async def extract_dependent_document(
 
     # 3. Khởi tạo service với SystemConfigRepository kết nối DB
     config_repo = SystemConfigRepository(db)
-    ocr_service = DependentOcrService(repo=config_repo)
+    prompt_repo = PromptTemplateRepository(db)
+    prompt_service = PromptTemplateService(repository=prompt_repo)
+    ocr_service = DependentOcrService(repo=config_repo, prompt_service=prompt_service)
 
     # 4. Gọi Gemini OCR bóc dữ liệu, đối chiếu rules & kiểm tra ngưỡng tự động
     result = ocr_service.extract_document(

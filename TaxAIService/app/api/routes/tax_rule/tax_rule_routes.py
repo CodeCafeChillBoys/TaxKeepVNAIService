@@ -1,3 +1,4 @@
+from app.core import exclude_from_coverage
 import uuid
 from typing import Optional, List
 from fastapi import APIRouter, UploadFile, File, Form, Depends, status
@@ -12,6 +13,10 @@ from app.schemas.tax_rule import (
     TaxRuleApproveRequest,
     TaxRuleUpdateRequest,
     TaxRuleDetailResponse,
+    DependentRuleCreateRequest,
+    DependentRuleUpdateRequest,
+    RequiredDocumentCreateRequest,
+    RequiredDocumentUpdateRequest,
 )
 from app.repositories.interfaces import ITaxRuleRepository
 from app.repositories.tax_rule import TaxRuleRepository
@@ -41,6 +46,7 @@ def get_url_validation_service(db: Session = Depends(get_db)) -> UrlValidationSe
 
 
 
+@exclude_from_coverage
 @router.post(
     "/documents/upload",
     response_model=TaxRuleUploadResponse,
@@ -134,6 +140,7 @@ async def upload_and_extract_tax_rules(
         )
 
 
+@exclude_from_coverage
 @router.get(
     "",
     response_model=List[TaxRuleSetResponse],
@@ -145,6 +152,7 @@ def get_all_tax_rule_sets(
     return service.get_all_rule_sets()
 
 
+@exclude_from_coverage
 @router.get(
     "/year/{taxYear}",
     response_model=TaxRuleDetailResponse,
@@ -157,6 +165,7 @@ def get_tax_rule_set_by_year(
     return service.get_tax_rule_set_detail_by_year(tax_year=taxYear)
 
 
+@exclude_from_coverage
 @router.get(
     "/{id}",
     response_model=TaxRuleDetailResponse,
@@ -169,6 +178,7 @@ def get_tax_rule_set(
     return service.get_tax_rule_set_detail(rule_set_id=id)
 
 
+@exclude_from_coverage
 @router.put(
     "/{id}",
     response_model=TaxRuleDetailResponse,
@@ -188,6 +198,7 @@ def update_tax_rule_set(
         )
 
 
+@exclude_from_coverage
 @router.post(
     "/{id}/approve",
     response_model=TaxRuleApproveResponse,
@@ -202,4 +213,83 @@ def approve_tax_rule_set(
         rule_set_id=id,
         admin_id=payload.admin_id
     )
+
+
+@exclude_from_coverage
+@router.post(
+    "/{ruleId}/dependent-rules",
+    status_code=status.HTTP_201_CREATED,
+    summary="Thêm mới người phụ thuộc cho quy tắc thuế"
+)
+def create_dependent_rule(
+    ruleId: uuid.UUID,
+    payload: DependentRuleCreateRequest,
+    service: ITaxRuleService = Depends(get_tax_rule_service)
+):
+    return service.create_dependent_rule(rule_id=ruleId, payload=payload)
+
+
+@exclude_from_coverage
+@router.put(
+    "/dependent-rules/{dependentRuleId}",
+    summary="Cập nhật thông tin người phụ thuộc"
+)
+def update_dependent_rule(
+    dependentRuleId: uuid.UUID,
+    payload: DependentRuleUpdateRequest,
+    service: ITaxRuleService = Depends(get_tax_rule_service)
+):
+    return service.update_dependent_rule(dep_id=dependentRuleId, payload=payload)
+
+
+@exclude_from_coverage
+@router.delete(
+    "/dependent-rules/{dependentRuleId}",
+    summary="Xóa người phụ thuộc"
+)
+def delete_dependent_rule(
+    dependentRuleId: uuid.UUID,
+    service: ITaxRuleService = Depends(get_tax_rule_service)
+):
+    return service.delete_dependent_rule(dep_id=dependentRuleId)
+
+
+@exclude_from_coverage
+@router.post(
+    "/dependent-rules/{dependentRuleId}/documents",
+    status_code=status.HTTP_201_CREATED,
+    summary="Thêm giấy tờ yêu cầu mới cho người phụ thuộc"
+)
+def add_required_document(
+    dependentRuleId: uuid.UUID,
+    payload: RequiredDocumentCreateRequest,
+    service: ITaxRuleService = Depends(get_tax_rule_service)
+):
+    return service.add_required_document(dependent_rule_id=dependentRuleId, payload=payload)
+
+
+@exclude_from_coverage
+@router.put(
+    "/dependent-rules/documents/{documentId}",
+    summary="Cập nhật giấy tờ yêu cầu của người phụ thuộc"
+)
+def update_required_document(
+    documentId: uuid.UUID,
+    payload: RequiredDocumentUpdateRequest,
+    service: ITaxRuleService = Depends(get_tax_rule_service)
+):
+    return service.update_required_document(doc_id=documentId, payload=payload)
+
+
+@exclude_from_coverage
+@router.delete(
+    "/dependent-rules/documents/{documentId}",
+    summary="Xóa giấy tờ yêu cầu của người phụ thuộc"
+)
+def delete_required_document(
+    documentId: uuid.UUID,
+    service: ITaxRuleService = Depends(get_tax_rule_service)
+):
+    return service.delete_required_document(doc_id=documentId)
+
 

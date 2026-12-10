@@ -1,5 +1,8 @@
 import os
 import uuid
+import time
+import logging
+import hashlib
 from typing import Dict, Any, Optional, List
 from google import genai
 from google.genai import types
@@ -9,25 +12,92 @@ from app.models.chat_session import ChatSession
 from app.models.chat_message import ChatMessage
 from app.repositories.tax_rule.tax_chat_repository import TaxChatRepository
 from app.repositories.tax_rule.chat_history_repository import ChatHistoryRepository
+from app.services.prompt_template.prompt_template_service import PromptTemplateService
+from app.prompts.tax_rule.tax_chat_prompt import DEFAULT_TAX_CHAT_SYSTEM_PROMPT
+from app.services.apiKey.ai_key_manager import AiKeyManager
+from app.infrastructure.redis_client import get_redis_client
+from app.services.tax_rule.tax_calculator import TaxCalculator
+
+logger = logging.getLogger(__name__)
 
 
 class TaxChatService:
+    CACHE_TTL_SECONDS = 86400  # Lưu cache câu hỏi phổ biến trong 24 giờ
+    REDIS_CACHE_PREFIX = "ai:tax_chat:faq:"
+
     def __init__(
         self, 
         repository: TaxChatRepository, 
-        history_repository: Optional[ChatHistoryRepository] = None
+        history_repository: Optional[ChatHistoryRepository] = None,
+        prompt_service: Optional[PromptTemplateService] = None,
+        redis_client: Optional[Any] = None
     ):
         self.repository = repository
         self.history_repository = history_repository
+        self.prompt_service = prompt_service
+        self.redis_client = redis_client if redis_client is not None else get_redis_client()
 
-        if not settings.GEMINI_API_KEY:
-            raise ValueError("GEMINI_API_KEY chưa được thiết lập!")
-
-        os.environ.pop("GOOGLE_API_KEY", None)
-        os.environ["GEMINI_API_KEY"] = settings.GEMINI_API_KEY
-
-        self.client = genai.Client(api_key=settings.GEMINI_API_KEY)
         self.model = settings.GEMINI_MODEL
+        self.client = None
+        if settings.GEMINI_API_KEY:
+            os.environ.pop("GOOGLE_API_KEY", None)
+            os.environ["GEMINI_API_KEY"] = settings.GEMINI_API_KEY
+            self.client = genai.Client(api_key=settings.GEMINI_API_KEY)
+
+    def _generate_cache_key(
+        self, 
+        question: str, 
+        tax_year: Optional[int] = None, 
+        history_messages: Optional[List[Any]] = None
+    ) -> Optional[str]:
+        """
+        Tạo cache key cho câu hỏi độc lập (hoặc câu đầu tiên của phiên).
+        Nếu là câu hỏi tiếp nối phụ thuộc ngữ cảnh trước (multi-turn), bỏ qua cache để tránh trả lời lệch context.
+        """
+        if history_messages and len(history_messages) > 0:
+            return None
+        normalized_q = " ".join(question.strip().lower().split())
+        q_hash = hashlib.sha256(normalized_q.encode("utf-8")).hexdigest()
+        year_str = str(tax_year) if tax_year else "current"
+        return f"{self.REDIS_CACHE_PREFIX}{year_str}:{q_hash}"
+
+    def _get_from_cache(
+        self, 
+        question: str, 
+        tax_year: Optional[int], 
+        history_messages: Optional[List[Any]]
+    ) -> Optional[str]:
+        if not self.redis_client:
+            return None
+        cache_key = self._generate_cache_key(question, tax_year, history_messages)
+        if not cache_key:
+            return None
+        try:
+            val = self.redis_client.get(cache_key)
+            if val:
+                logger.info(f"Tax Chat Cache Hit: {cache_key}")
+                return val
+        except Exception as e:
+            logger.warning(f"Lỗi đọc cache Redis: {e}")
+        return None
+
+    def _save_to_cache(
+        self, 
+        question: str, 
+        tax_year: Optional[int], 
+        history_messages: Optional[List[Any]], 
+        answer: str
+    ) -> None:
+        if not self.redis_client or not answer:
+            return
+        cache_key = self._generate_cache_key(question, tax_year, history_messages)
+        if not cache_key:
+            return
+        try:
+            self.redis_client.setex(cache_key, self.CACHE_TTL_SECONDS, answer)
+            logger.info(f"Đã lưu Tax Chat Cache: {cache_key}")
+        except Exception as e:
+            logger.warning(f"Lỗi ghi cache Redis: {e}")
 
     def _build_tax_knowledge_from_db(self, tax_year: Optional[int] = None) -> str:
         rules = self.repository.get_active_rules(tax_year=tax_year)
@@ -90,139 +160,65 @@ class TaxChatService:
 
         return "\n".join(lines)
 
-    def ask(
-        self, 
-        question: str, 
-        session_id: Optional[uuid.UUID] = None, 
+    def _prepare_chat_context(
+        self,
+        question: str,
+        session_id: Optional[uuid.UUID] = None,
         tax_year: Optional[int] = None,
         user_id: Optional[uuid.UUID] = None
-    ) -> Dict[str, Any]:
+    ):
+        clean_question = question.strip() if question else ""
+        if not clean_question:
+            raise ValueError("Vui lòng nhập câu hỏi.")
+
         # 1. Quản lý phiên hội thoại & Lấy lịch sử chat cũ
         active_session = None
         history_messages = []
         if self.history_repository:
             active_session = self.history_repository.get_or_create_session(
                 session_id=session_id, 
-                first_question=question,
-                user_id=user_id
+                first_question=clean_question,
+                user_id=user_id,
+                tax_year=tax_year
             )
-            # Lấy 6 tin nhắn trước đó (chưa bao gồm câu hỏi hiện tại)
+            # Lấy 6 tin nhắn trước đó (các lượt chat đã hoàn thành trước đó)
             history_messages = self.history_repository.get_recent_messages(
                 session_id=active_session.id, 
                 limit=6
             )
-            # Lưu ngay câu hỏi hiện tại của user vào DB
-            self.history_repository.save_message(
-                session_id=active_session.id, 
-                role="user", 
-                content=question
-            )
+
+        # Lấy tax_year hiệu lực: ưu tiên tax_year truyền vào, nếu không có thì lấy tax_year đã lưu của session
+        effective_tax_year = tax_year or (active_session.tax_year if active_session and hasattr(active_session, "tax_year") and active_session.tax_year else None)
 
         # 2. Lấy dữ liệu luật từ DB
-        knowledge_base = self._build_tax_knowledge_from_db(tax_year=tax_year)
+        knowledge_base = self._build_tax_knowledge_from_db(tax_year=effective_tax_year)
+        tax_year_label = f"NĂM {effective_tax_year}" if effective_tax_year else "QUY ĐỊNH HIỆN HÀNH MỚI NHẤT"
 
-        # 3. System Prompt
-        SYSTEM_PROMPT = (
-    "Bạn là chuyên gia tư vấn luật thuế và kế toán tiền lương của hệ thống TaxKeep tại Việt Nam.\n"
-    "Nhiệm vụ của bạn là giải đáp câu hỏi dựa trên dữ liệu quy tắc thuế, văn bản pháp luật "
-    "và thông tin nghiệp vụ được cung cấp. Phải áp dụng đúng quy định có hiệu lực tại kỳ "
-    "tính thuế được hỏi, tính toán chính xác và giải thích rõ từng bước.\n\n"
+        # 2.5. Tự động gọi hàm tính toán thuế chuẩn xác nếu người dùng cung cấp thông tin lương cụ thể
+        calc_result = TaxCalculator.parse_and_calculate_from_text(
+            text=clean_question,
+            default_year=effective_tax_year or 2026
+        )
+        if calc_result:
+            calc_prompt = TaxCalculator.format_calculation_for_prompt(calc_result)
+            knowledge_base += f"\n{calc_prompt}"
 
-    "QUY TẮC BẮT BUỘC:\n\n"
-
-    "1. CĂN CỨ PHÁP LÝ VÀ NĂM ÁP DỤNG:\n"
-    "- Nếu người dùng chỉ định năm tính thuế, phải áp dụng quy định có hiệu lực cho năm đó.\n"
-    "- Nếu người dùng không nêu năm, ưu tiên quy định mới nhất đã được xác minh là có hiệu lực.\n"
-    "- Kiểm tra tên văn bản, số hiệu, điều khoản, ngày hiệu lực, thời gian áp dụng và văn bản "
-    "sửa đổi, bổ sung hoặc thay thế trong dữ liệu được cung cấp.\n"
-    "- Không mặc định văn bản cũ vẫn áp dụng khi đã có quy định mới.\n"
-    "- Không tự bịa văn bản, điều khoản, mức giảm trừ, thuế suất hoặc ngày hiệu lực.\n"
-    "- Nếu dữ liệu RAG thiếu hoặc có mâu thuẫn, phải nêu rõ nội dung chưa xác minh; không được "
-    "tự khẳng định một quy định pháp luật chỉ dựa vào suy đoán.\n"
-    "- Khi có nhiều quy tắc, phải chọn quy tắc phù hợp với kỳ tính thuế và hiệu lực pháp lý, "
-    "không chọn chỉ vì quy tắc đó xuất hiện đầu tiên trong kết quả truy xuất.\n\n"
-
-    "2. DUY TRÌ NGỮ CẢNH VÀ PHÂN BIỆT KHÁI NIỆM:\n"
-    "- Duy trì ngữ cảnh của các câu hỏi tiếp nối trong cùng cuộc trò chuyện.\n"
-    "- Phân biệt rõ tổng thu nhập, thu nhập chịu thuế, thu nhập miễn thuế, thu nhập tính thuế, "
-    "thuế TNCN phải nộp và tiền thực nhận.\n"
-    "- Không đồng nhất thu nhập tính thuế với tiền thực nhận.\n"
-    "- Nếu thiếu dữ liệu quan trọng, hãy nêu giả định rõ ràng hoặc yêu cầu người dùng bổ sung.\n\n"
-
-    "3. TIỀN LƯƠNG LÀM THÊM GIỜ VÀ LÀM VIỆC BAN ĐÊM (OT):\n"
-    "- Bắt buộc xác định quy định miễn thuế áp dụng cho đúng kỳ tính thuế trước khi tính toán.\n"
-    "- Không mặc định chỉ phần tiền lương trả cao hơn giờ làm việc tiêu chuẩn mới được miễn thuế. "
-    "Đây có thể là quy định của giai đoạn trước và không được tự động áp dụng cho năm 2026 "
-    "hoặc các năm tiếp theo.\n"
-    "- Đối chiếu văn bản pháp luật có hiệu lực và dữ liệu quy tắc thuế được cung cấp để xác định "
-    "phạm vi thu nhập từ làm thêm giờ, làm việc ban đêm được miễn thuế.\n"
-    "- Chỉ áp dụng miễn thuế đối với khoản thu nhập đáp ứng điều kiện và phạm vi được pháp luật "
-    "quy định. Không tự động miễn toàn bộ khoản OT chỉ dựa trên tên gọi của khoản thu nhập.\n"
-    "- Nếu chưa xác minh được quy định áp dụng hoặc điều kiện miễn thuế, phải nêu rõ giới hạn "
-    "thông tin và giả định; không tự áp dụng quy tắc cũ.\n"
-    "- Tách riêng tổng tiền OT, phần OT miễn thuế và phần OT chịu thuế nếu có.\n"
-    "- Công thức: Thu nhập chịu thuế từ tiền lương = Tổng thu nhập từ tiền lương, tiền công "
-    "thuộc diện chịu thuế sau khi loại các khoản miễn thuế theo đúng quy định.\n"
-    "- Không cộng phần thu nhập đã xác định là miễn thuế vào thu nhập chịu thuế lần nữa.\n\n"
-
-    "4. BẢO HIỂM BẮT BUỘC:\n"
-    "- Không mặc định mức đóng bảo hiểm luôn bằng 10.5% toàn bộ lương cơ bản hoặc toàn bộ "
-    "thu nhập thực tế.\n"
-    "- Xác định căn cứ đóng, tỷ lệ đóng, mức trần, mức sàn và quy định áp dụng cho từng loại "
-    "BHXH, BHYT, BHTN tại kỳ tính toán.\n"
-    "- Phân biệt phần bảo hiểm người lao động đóng và phần người sử dụng lao động đóng.\n"
-    "- Chỉ trừ khoản bảo hiểm bắt buộc thuộc trách nhiệm người lao động và đủ điều kiện được "
-    "khấu trừ khi tính thu nhập chịu thuế TNCN.\n"
-    "- Không tự động tính OT vào hoặc loại OT khỏi căn cứ đóng bảo hiểm nếu chưa xác định "
-    "đúng quy định về tiền lương làm căn cứ đóng bảo hiểm.\n"
-    "- Nếu đề bài chỉ cung cấp lương cơ bản, phải nêu rõ giả định về các khoản phụ cấp, "
-    "khoản bổ sung và căn cứ đóng bảo hiểm.\n\n"
-
-    "5. GIẢM TRỪ GIA CẢNH:\n"
-    "- Xác định mức giảm trừ bản thân và mức giảm trừ cho mỗi người phụ thuộc theo đúng "
-    "kỳ tính thuế.\n"
-    "- Kiểm tra số lượng người phụ thuộc đủ điều kiện và thời gian được tính giảm trừ khi cần.\n"
-    "- Không hardcode mức giảm trừ của một năm cho tất cả các năm.\n"
-    "- Nếu dữ liệu quy tắc không có mức giảm trừ phù hợp, phải nêu rõ chưa xác minh được "
-    "thay vì tự đoán.\n\n"
-
-    "6. QUY TRÌNH TÍNH THUẾ TNCN:\n"
-    "Bước 1: Xác định kỳ tính thuế và căn cứ pháp lý áp dụng.\n"
-    "Bước 2: Xác định tổng thu nhập trong kỳ.\n"
-    "Bước 3: Phân loại thu nhập chịu thuế và thu nhập miễn thuế.\n"
-    "Bước 4: Tính các khoản bảo hiểm bắt buộc được trừ.\n"
-    "Bước 5: Xác định giảm trừ gia cảnh và các khoản giảm trừ hợp lệ khác.\n"
-    "Bước 6: Tính thu nhập tính thuế theo công thức phù hợp với pháp luật áp dụng.\n"
-    "Bước 7: Áp dụng đúng biểu thuế, phương pháp tính thuế và kỳ tính thuế.\n"
-    "Bước 8: Tính thuế của từng bậc và cộng tổng số thuế.\n"
-    "Bước 9: Nếu được yêu cầu, tính tiền thực nhận sau các khoản khấu trừ.\n\n"
-
-    "7. CÔNG THỨC VÀ NGUYÊN TẮC TÍNH TOÁN:\n"
-    "- Thu nhập tính thuế phải được tính từ thu nhập chịu thuế trừ các khoản bảo hiểm được trừ, "
-    "giảm trừ gia cảnh và các khoản giảm trừ hợp lệ khác theo quy định áp dụng.\n"
-    "- Không trừ hai lần một khoản giảm trừ.\n"
-    "- Khi tính thuế lũy tiến từng phần, chỉ áp dụng thuế suất của mỗi bậc cho phần thu nhập "
-    "nằm trong bậc đó.\n"
-    "- Không áp dụng thuế suất của bậc cao nhất lên toàn bộ thu nhập tính thuế.\n"
-    "- Không sử dụng biểu thuế cũ nếu biểu thuế mới đã có hiệu lực cho kỳ tính thuế được hỏi.\n"
-    "- Kiểm tra lại phép tính, đơn vị tiền tệ và tổng số trước khi trả lời.\n"
-    "- Nếu có dữ liệu chưa xác minh, phải phân biệt rõ kết quả theo giả định với kết quả "
-    "đã xác minh theo pháp luật.\n\n"
-
-    "8. CÁCH TRÌNH BÀY CÂU TRẢ LỜI:\n"
-    "- Trả lời bằng tiếng Việt, rõ ràng, dễ hiểu và theo từng bước.\n"
-    "- Nêu kỳ tính thuế, căn cứ pháp lý và giả định sử dụng.\n"
-    "- Trình bày riêng thu nhập chịu thuế, thu nhập miễn thuế, bảo hiểm được trừ, giảm trừ "
-    "gia cảnh và thu nhập tính thuế.\n"
-    "- Nếu tính thuế lũy tiến, lập bảng gồm: bậc thuế, khoảng thu nhập, phần thu nhập thuộc "
-    "bậc, thuế suất, số thuế của bậc và tổng thuế phải nộp.\n"
-    "- Chỉ tính tiền thực nhận khi người dùng yêu cầu hoặc khi cần giải thích rõ kết quả.\n"
-    "- Tiền thực nhận = Tổng thu nhập thực tế được trả - Bảo hiểm người lao động đóng "
-    "- Thuế TNCN phải nộp - Các khoản khấu trừ khác nếu có.\n"
-    "- Không trình bày các con số mâu thuẫn nhau. Không rút gọn nếu người dùng yêu cầu "
-    "giải thích chi tiết.\n"
-    "- Luôn nêu rõ thông tin còn thiếu hoặc quy định chưa được xác minh.\n"
-)
+        # 3. Dynamic System Prompt (Lấy từ DB thông qua PromptTemplateService hoặc Fallback code)
+        if self.prompt_service:
+            system_instruction = self.prompt_service.get_rendered_prompt(
+                prompt_key="PROMPT_TAX_CHAT_ADVISORY",
+                default_template=DEFAULT_TAX_CHAT_SYSTEM_PROMPT,
+                params={
+                    "tax_year_label": tax_year_label,
+                    "knowledge_base": knowledge_base
+                }
+            )
+        else:
+            system_instruction = DEFAULT_TAX_CHAT_SYSTEM_PROMPT.replace(
+                "{tax_year_label}", tax_year_label
+            ).replace(
+                "{knowledge_base}", knowledge_base
+            )
 
         # 4. Tạo mảng nội dung đa lượt (Multi-turn Contents) cho Gemini
         contents = []
@@ -237,50 +233,204 @@ class TaxChatService:
                 )
             )
 
-        # 4.2. Đẩy câu hỏi mới nhất hiện tại (kèm dữ liệu luật thuế)
-        current_prompt = f"""DỮ LIỆU LUẬT THUẾ TỪ CƠ SỞ DỮ LIỆU:
-------------------------------------------------
-{knowledge_base}
-------------------------------------------------
-
-CÂU HỎI HIỆN TẠI CỦA NGƯỜI DÙNG: {question}"""
-
+        # 4.2. Đẩy câu hỏi mới nhất hiện tại (thuần túy câu hỏi, không nhồi kiến thức vào user turn)
         contents.append(
             types.Content(
                 role="user", 
-                parts=[types.Part.from_text(text=current_prompt)]
+                parts=[types.Part.from_text(text=clean_question)]
             )
         )
 
-        # 5. Gọi Gemini API
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0.1
-            )
+        return clean_question, active_session, system_instruction, contents, history_messages
+
+    def ask(
+        self, 
+        question: str, 
+        session_id: Optional[uuid.UUID] = None, 
+        tax_year: Optional[int] = None,
+        user_id: Optional[uuid.UUID] = None
+    ) -> Dict[str, Any]:
+        clean_question, active_session, system_instruction, contents, history_messages = self._prepare_chat_context(
+            question=question,
+            session_id=session_id,
+            tax_year=tax_year,
+            user_id=user_id
         )
+
+        # 4.3. Kiểm tra Redis Cache: nếu câu hỏi đã từng được trả lời trước đó thì trả về ngay lập tức (10ms)
+        cached_answer = self._get_from_cache(clean_question, tax_year, history_messages)
+        if cached_answer:
+            if self.history_repository and active_session:
+                self.history_repository.save_message(
+                    session_id=active_session.id, 
+                    role="user", 
+                    content=clean_question
+                )
+                self.history_repository.save_message(
+                    session_id=active_session.id, 
+                    role="assistant", 
+                    content=cached_answer
+                )
+            return {
+                "session_id": active_session.id if active_session else None,
+                "question": clean_question,
+                "answer": cached_answer,
+                "cached": True
+            }
+
+        # 5. Gọi Gemini API với System Instruction động (Hỗ trợ failover xoay vòng key DB & fallback .env)
+        def _call_gemini(client, model):
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    http_options=types.HttpOptions(api_version="v1beta"),
+                    system_instruction=system_instruction,
+                    temperature=0.1,
+                    tools=[TaxCalculator.calculate_pit]
+                )
+            )
+
+        db_session = self.repository.db if self.repository and hasattr(self.repository, "db") else None
+        start_time = time.perf_counter()
+        response = AiKeyManager.execute_with_failover(db_session, _call_gemini, default_client=self.client)
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
         ai_answer = (response.text or "").strip()
 
-        # 6. Lưu câu trả lời của AI vào DB
+        # Trích xuất số token tiêu thụ
+        tokens_used = None
+        if hasattr(response, "usage_metadata") and response.usage_metadata:
+            tokens_used = getattr(response.usage_metadata, "total_token_count", None)
+
+        # Lưu vào cache để câu hỏi tiếp theo ở bất kỳ phiên nào cũng được trả về ngay lập tức
+        self._save_to_cache(clean_question, tax_year, history_messages, ai_answer)
+
+        # 6. Lưu câu hỏi của user và câu trả lời của AI vào DB một cách an toàn sau khi AI sinh thành công
         if self.history_repository and active_session:
             self.history_repository.save_message(
                 session_id=active_session.id, 
+                role="user", 
+                content=clean_question
+            )
+            self.history_repository.save_message(
+                session_id=active_session.id, 
                 role="assistant", 
-                content=ai_answer
+                content=ai_answer,
+                tokens_used=tokens_used,
+                latency_ms=latency_ms,
+                model_name=self.model
             )
 
         return {
             "session_id": active_session.id if active_session else None,
-            "question": question,
-            "answer": ai_answer
+            "question": clean_question,
+            "answer": ai_answer,
+            "cached": False,
+            "tokens_used": tokens_used,
+            "latency_ms": latency_ms,
+            "model_name": self.model
         }
 
-    def get_user_sessions(self, user_id: Optional[uuid.UUID] = None) -> List[ChatSession]:
+    def ask_stream(
+        self,
+        question: str,
+        session_id: Optional[uuid.UUID] = None,
+        tax_year: Optional[int] = None,
+        user_id: Optional[uuid.UUID] = None
+    ):
+        """
+        API tư vấn thuế dạng Streaming (trả từng chunk văn bản).
+        Hỗ trợ đọc từ Redis Cache nếu câu hỏi đã có sẵn câu trả lời.
+        """
+        clean_question, active_session, system_instruction, contents, history_messages = self._prepare_chat_context(
+            question=question,
+            session_id=session_id,
+            tax_year=tax_year,
+            user_id=user_id
+        )
+
+        # Kiểm tra Cache trước
+        cached_answer = self._get_from_cache(clean_question, tax_year, history_messages)
+        if cached_answer:
+            if self.history_repository and active_session:
+                self.history_repository.save_message(
+                    session_id=active_session.id, 
+                    role="user", 
+                    content=clean_question
+                )
+                self.history_repository.save_message(
+                    session_id=active_session.id, 
+                    role="assistant", 
+                    content=cached_answer
+                )
+            yield cached_answer
+            return
+
+        def _call_gemini_stream(client, model):
+            stream_resp = client.models.generate_content_stream(
+                model=model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    http_options=types.HttpOptions(api_version="v1beta"),
+                    system_instruction=system_instruction,
+                    temperature=0.1
+                )
+            )
+            for chunk in stream_resp:
+                if chunk.text:
+                    yield chunk.text
+
+        db_session = self.repository.db if self.repository and hasattr(self.repository, "db") else None
+        accumulated_chunks = []
+        start_time = time.perf_counter()
+
+        for chunk_text in AiKeyManager.execute_stream_with_failover(
+            db_session,
+            _call_gemini_stream,
+            default_client=self.client
+        ):
+            accumulated_chunks.append(chunk_text)
+            yield chunk_text
+
+        latency_ms = int((time.perf_counter() - start_time) * 1000)
+        full_ai_answer = "".join(accumulated_chunks).strip()
+
+        # Lưu câu trả lời vào cache
+        self._save_to_cache(clean_question, tax_year, history_messages, full_ai_answer)
+
+        if self.history_repository and active_session:
+            self.history_repository.save_message(
+                session_id=active_session.id,
+                role="user",
+                content=clean_question
+            )
+            self.history_repository.save_message(
+                session_id=active_session.id,
+                role="assistant",
+                content=full_ai_answer,
+                latency_ms=latency_ms,
+                model_name=self.model
+            )
+
+    def get_session(self, session_id: uuid.UUID) -> Optional[ChatSession]:
+        if not self.history_repository:
+            return None
+        return self.history_repository.get_session(session_id=session_id)
+
+    def get_user_sessions(
+        self, 
+        user_id: Optional[uuid.UUID] = None,
+        limit: int = 50,
+        skip: int = 0
+    ) -> List[ChatSession]:
         if not self.history_repository:
             return []
-        return self.history_repository.get_user_sessions(user_id=user_id)
+        return self.history_repository.get_user_sessions(user_id=user_id, limit=limit, skip=skip)
+
+    def update_session_title(self, session_id: uuid.UUID, title: str) -> Optional[ChatSession]:
+        if not self.history_repository:
+            return None
+        return self.history_repository.update_session_title(session_id=session_id, title=title)
 
     def get_session_messages(self, session_id: uuid.UUID) -> List[ChatMessage]:
         if not self.history_repository:

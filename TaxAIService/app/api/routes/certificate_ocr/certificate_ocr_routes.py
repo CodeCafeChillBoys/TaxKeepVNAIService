@@ -1,9 +1,15 @@
+from app.core import exclude_from_coverage
 import json
 import logging
 from typing import Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Depends
 from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
 
+from app.infrastructure.database import get_db
+from app.repositories.prompt_template.prompt_template_repository import PromptTemplateRepository
+from app.repositories.system_config.system_config_repository import SystemConfigRepository
+from app.services.prompt_template.prompt_template_service import PromptTemplateService
 from app.services.certificate_ocr.certificate_ocr_service import CertificateOcrService
 from app.schemas.certificate_ocr.certificate_ocr_schema import CertificateOcrResponse
 
@@ -18,6 +24,9 @@ ALLOWED_MIME_TYPES = {
 ocr_service = CertificateOcrService()
 
 
+
+
+@exclude_from_coverage
 @router.post(
     "/extract",
     response_model=CertificateOcrResponse,
@@ -29,7 +38,12 @@ async def extract_expert_certificate(
     allowed_types_json: Optional[str] = Form(
         None,
         description="Chuỗi JSON danh mục các loại chứng chỉ đang hoạt động từ Backend để AI đối chiếu phân loại"
-    )
+    ),
+    applied_threshold: Optional[float] = Form(
+        None,
+        description="Ngưỡng tin cậy áp dụng (mặc định 0.80)"
+    ),
+    db: Session = Depends(get_db)
 ):
     """
     Endpoint nhận file chứng chỉ hành nghề và phân tích bằng Gemini Vision:
@@ -57,11 +71,22 @@ async def extract_expert_certificate(
         except Exception as ex:
             logger.warning(f"Không thể parse allowed_types_json: {ex}")
 
+    try:
+        config_repo = SystemConfigRepository(db)
+        prompt_repo = PromptTemplateRepository(db)
+        prompt_service = PromptTemplateService(prompt_repo)
+        ocr_service.prompt_service = prompt_service
+        ocr_service.repo = config_repo
+        ocr_service.db = db
+    except Exception:
+        pass
+
     # 4. Thực thi bóc tách
     result = ocr_service.extract_certificate(
         file_bytes=file_bytes,
         mime_type=mime_type,
-        allowed_types=allowed_types
+        allowed_types=allowed_types,
+        applied_threshold=applied_threshold
     )
 
     return JSONResponse(

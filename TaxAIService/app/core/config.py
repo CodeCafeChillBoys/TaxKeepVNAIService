@@ -11,12 +11,19 @@ load_dotenv(override=True)
 if "GOOGLE_API_KEY" in os.environ and os.environ["GOOGLE_API_KEY"] != os.environ.get("GEMINI_API_KEY"):
     del os.environ["GOOGLE_API_KEY"]
 
+# Xóa biến DEBUG từ môi trường Windows nếu mang giá trị không phải boolean (ví dụ 'release', 'build', ...)
+if "DEBUG" in os.environ and os.environ["DEBUG"].strip().lower() not in ("true", "false", "1", "0", "yes", "no", "t", "f"):
+    del os.environ["DEBUG"]
+
 
 class Settings(BaseSettings):
     # App config
     APP_NAME: str = "TaxAIService"
     APP_ENV: str = "development"
     DEBUG: bool = True
+    ENABLE_DOCS: bool = False
+    INTERNAL_API_SECRET: Optional[str] = None
+    CORS_ALLOWED_ORIGINS: str = ""
 
     # Database config
     DATABASE_URL: str
@@ -24,8 +31,15 @@ class Settings(BaseSettings):
 
     # AI / Gemini API Config
     GEMINI_API_KEY: str
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_OCR_MODEL: str = "gemini-3.5-flash-lite"
     EMBEDDING_MODEL: str = "gemini-embedding-001"
+    API_KEY_ENCRYPTION_KEY: Optional[str] = None
+    
+    
+    # Redis Config
+    REDIS_ENABLED: bool = True
+    REDIS_URL: Optional[str] = None
 
     # AI / OpenAI API Config (Dùng cho đọc chứng từ)
     OPENAI_API_KEY: Optional[str] = None

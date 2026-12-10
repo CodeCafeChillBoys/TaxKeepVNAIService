@@ -100,13 +100,18 @@ class SystemConfigService:
 
     # --- CÁC HÀM NGHIỆP VỤ ---
 
-    def get_all_configs(self, active_only: bool = False) -> List[SystemConfig]:
-        """Lấy toàn bộ danh sách cấu hình"""
-        return self.repo.get_all(active_only=active_only)
+    def get_all_configs(self, active_only: bool = False, include_deleted: bool = False) -> List[SystemConfig]:
+        """Lấy toàn bộ danh sách cấu hình (mặc định ẩn bản ghi đã xóa mềm)"""
+        return self.repo.get_all(active_only=active_only, include_deleted=include_deleted)
 
-    def get_config_by_key(self, key: str) -> Optional[SystemConfig]:
-        """Lấy chi tiết 1 cấu hình"""
-        return self.repo.get_by_key(key.strip().upper(), active_only=False)
+    def get_config_by_key(self, key: str, include_deleted: bool = False) -> Optional[SystemConfig]:
+        """Lấy chi tiết 1 cấu hình (mặc định ẩn bản ghi đã xóa mềm)"""
+        config = self.repo.get_by_key(key.strip().upper(), active_only=False)
+        if not config:
+            return None
+        if not include_deleted and getattr(config, "is_deleted", False):
+            return None
+        return config
 
     def create_config(self, dto: SystemConfigCreateRequest) -> SystemConfig:
         """Admin thêm mới 1 key cấu hình (Tự động đoán kiểu 100% từ config_value)"""

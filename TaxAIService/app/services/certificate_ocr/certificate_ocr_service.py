@@ -10,20 +10,32 @@ from app.schemas.certificate_ocr.certificate_ocr_schema import (
     CertificateExtractedData
 )
 from app.prompts.certificate_ocr.certificate_ocr_prompt import build_certificate_ocr_prompt
+from app.services.prompt_template.prompt_template_service import PromptTemplateService
+from app.services.apiKey.ai_key_manager import AiKeyManager
+from app.repositories.interfaces.isystem_config_repository import ISystemConfigRepository
 
 logger = logging.getLogger(__name__)
 
 
 class CertificateOcrService:
-    def __init__(self):
-        self.client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        self.model = settings.GEMINI_MODEL  # gemini-2.5-flash
+    def __init__(
+        self,
+        prompt_service: Optional[PromptTemplateService] = None,
+        repo: Optional[ISystemConfigRepository] = None,
+        db=None
+    ):
+        self.db = db
+        self.repo = repo
+        self.client = genai.Client(api_key=settings.GEMINI_API_KEY) if settings.GEMINI_API_KEY else None
+        self.model = settings.GEMINI_OCR_MODEL
+        self.prompt_service = prompt_service
 
     def extract_certificate(
         self,
         file_bytes: bytes,
         mime_type: str,
-        allowed_types: Optional[List[Dict[str, str]]] = None
+        allowed_types: Optional[List[Dict[str, str]]] = None,
+        applied_threshold: Optional[float] = None
     ) -> CertificateOcrResponse:
         """
         Bóc tách thông tin chứng chỉ hành nghề của chuyên gia bằng Gemini Vision Multimodal.
@@ -36,22 +48,48 @@ class CertificateOcrService:
                 message="Tệp tin rỗng hoặc bị lỗi trong quá trình tải lên.",
                 errors=[{"code": "ERR_INVALID_FILE", "message": "File bytes empty or too small"}]
             )
-
+        
         try:
-            prompt = build_certificate_ocr_prompt(allowed_types=allowed_types)
+            default_prompt = build_certificate_ocr_prompt(allowed_types=allowed_types)
+            types_guide = ""
+            if allowed_types:
+                types_guide = "\nDANH MỤC MÃ LOẠI CHỨNG CHỈ HỢP LỆ ĐƯỢC HỆ THỐNG CHẤP NHẬN:\n"
+                for t in allowed_types:
+                    code = t.get("code", "")
+                    name = t.get("name", "")
+                    keywords = t.get("ai_keywords", "")
+                    types_guide += f"- Mã: `{code}` | Tên: {name} | Dấu hiệu nhận biết: [{keywords}]\n"
+                types_guide += "- Mã: `OTHER` | Dành cho các chứng chỉ hoặc bằng cấp chuyên môn hợp lệ khác nhưng không thuộc các mã trên.\n"
+
+            if self.prompt_service:
+                system_instruction = self.prompt_service.get_rendered_prompt(
+                    prompt_key="PROMPT_CERTIFICATE_OCR",
+                    default_template=default_prompt,
+                    params={"allowed_types_guide": types_guide}
+                )
+            else:
+                system_instruction = default_prompt
             contents = [
-                types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-                prompt
+                types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
+
             ]
 
-            response = self.client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=GeminiCertificateOcrOutput,
-                    temperature=0.0  # Loại trừ ảo giác
+            def _call_gemini(client, model):
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        http_options=types.HttpOptions(api_version="v1beta"),
+                        system_instruction=system_instruction,
+                        response_mime_type="application/json",
+                        response_schema=GeminiCertificateOcrOutput,
+                        temperature=0.0  # Loại trừ ảo giác
+                    )
                 )
+
+            db_session = getattr(self, "db", None)
+            response = AiKeyManager.execute_with_failover(
+                db_session, _call_gemini, default_client=self.client, model=self.model
             )
 
             raw_json = (response.text or "").strip()
@@ -99,6 +137,17 @@ class CertificateOcrService:
             else:
                 overall_conf = 0.92
 
+            if applied_threshold is None or applied_threshold <= 0:
+                cert_type = getattr(doc, "certificate_type", None) or "EXPERT_CERTIFICATE"
+                if self.repo:
+                    threshold_val = self.repo.get_system_threshold(category_code=cert_type, default=0.80)
+                else:
+                    threshold_val = 0.80
+            else:
+                threshold_val = applied_threshold
+
+            is_passed_threshold = overall_conf >= threshold_val
+
             # Kiểm tra xem mã loại chứng chỉ nhận diện được có nằm trong danh mục hệ thống cho phép không
             valid_codes = [t.get("code") for t in (allowed_types or []) if t.get("code")]
             if valid_codes:
@@ -118,13 +167,18 @@ class CertificateOcrService:
                 issue_date=doc.issue_date,
                 has_expiry=doc.has_expiry,
                 expiry_date=doc.expiry_date,
-                overall_confidence=overall_conf
+                overall_confidence=overall_conf,
+                applied_threshold=threshold_val,
+                is_passed_threshold=is_passed_threshold
             )
 
             return CertificateOcrResponse(
                 success=True,
                 status_code=200,
                 message="Bóc tách chứng chỉ hành nghề thành công.",
+                overall_confidence=overall_conf,
+                applied_threshold=threshold_val,
+                is_passed_threshold=is_passed_threshold,
                 data=extracted_data
             )
 

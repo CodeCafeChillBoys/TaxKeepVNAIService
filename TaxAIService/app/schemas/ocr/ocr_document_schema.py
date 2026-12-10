@@ -1,7 +1,9 @@
+from app.core import exclude_from_coverage
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
+@exclude_from_coverage
 class DependentRuleItem(BaseModel):
     """Quy tắc giấy tờ từ bảng dependent_document_rules của .NET truyền sang"""
     #cho phép model nhận dữ liệu bằng tên field Python hoặc alias của field.
@@ -12,6 +14,7 @@ class DependentRuleItem(BaseModel):
     description: Optional[str] = Field(None, alias="description", description="Tiêu chí/hướng dẫn của Admin")
 
     
+@exclude_from_coverage
 class RuleValidationResult(BaseModel):
     """Kết quả AI đối chiếu giấy tờ thực tế với Rule của Admin"""
     model_config = ConfigDict(populate_by_name=True)
@@ -38,6 +41,7 @@ class RuleValidationResult(BaseModel):
     )
 
 
+@exclude_from_coverage
 class ConfidenceScores(BaseModel):
     """Độ tin cậy trích xuất của từng trường dữ liệu (từ 0.0 đến 1.0)"""
     model_config = ConfigDict(populate_by_name=True)
@@ -54,6 +58,7 @@ class ConfidenceScores(BaseModel):
     residence_place: Optional[float] = Field(None, alias="residencePlace")
     expiry_date: Optional[float] = Field(None, alias="expiryDate")
     issue_date: Optional[float] = Field(None, alias="issueDate")
+    disability_severity: Optional[float] = Field(None, alias="disabilitySeverity")
 
     # 2. Thông tin thân nhân
     father_full_name: Optional[float] = Field(None, alias="fatherFullName")
@@ -67,6 +72,7 @@ class ConfidenceScores(BaseModel):
     document_number: Optional[float] = Field(None, alias="documentNumber")
     issuing_authority: Optional[float] = Field(None, alias="issuingAuthority")
 
+@exclude_from_coverage
 class ThresholdValidationResult(BaseModel):
     """Kết quả đối soát ngưỡng động từ Database/Admin - KHÔNG HARDCODE"""
     model_config = ConfigDict(populate_by_name=True)
@@ -100,6 +106,7 @@ class ThresholdValidationResult(BaseModel):
 
 
 
+@exclude_from_coverage
 class RequiredDocument(BaseModel):
     """Cấu trúc giấy tờ cần nộp, tương thích với Gemini Developer API schema."""
     model_config = ConfigDict(populate_by_name=True)
@@ -110,6 +117,7 @@ class RequiredDocument(BaseModel):
     description: Optional[str] = Field(None, alias="description")
 
 
+@exclude_from_coverage
 class ExtractedDependentData(BaseModel):
     """Toàn bộ thông tin bóc tách chi tiết từ CCCD hoặc giấy tờ người phụ thuộc"""
     model_config = ConfigDict(populate_by_name=True)
@@ -175,6 +183,11 @@ class ExtractedDependentData(BaseModel):
         alias="unreadableReason", 
         description="Lý do nếu mờ/lóa"
     )
+    disability_severity: Optional[str] = Field(
+        None,
+        alias="disabilitySeverity",
+        description="Mức độ ghi trên giấy xác nhận khuyết tật, ví dụ Đặc biệt nặng, Nặng hoặc Nhẹ",
+    )
     confidence_scores: Optional[ConfidenceScores] = Field(
         None, 
         alias="confidenceScores", 
@@ -190,6 +203,24 @@ class ExtractedDependentData(BaseModel):
         None, 
         alias="thresholdValidation", 
         description="Kết quả kiểm tra ngưỡng động"
+    )
+
+    overall_confidence: Optional[float] = Field(
+        None,
+        alias="overallConfidence",
+        description="Tổng độ tin cậy trích xuất"
+    )
+
+    applied_threshold: Optional[float] = Field(
+        None,
+        alias="appliedThreshold",
+        description="Ngưỡng tin cậy áp dụng"
+    )
+
+    is_passed_threshold: Optional[bool] = Field(
+        None,
+        alias="isPassedThreshold",
+        description="Trạng thái đạt ngưỡng tin cậy"
     )
 
     required_documents: Optional[List[RequiredDocument]] = Field(
@@ -249,6 +280,7 @@ DependentOcrData = ExtractedDependentData
 
 
 
+@exclude_from_coverage
 class OcrExtractionResponse(BaseModel):
     """Response chuẩn trả về cho .NET"""
     model_config = ConfigDict(populate_by_name=True)

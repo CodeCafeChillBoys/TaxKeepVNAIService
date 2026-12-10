@@ -29,3 +29,16 @@ class DefaultSystemConfigKey(str, Enum):
     # Danh sách các trường cốt lõi bắt buộc rõ nét, phân tách bằng dấu phẩy
     CRUCIAL_EXTRACTION_FIELDS = "CRUCIAL_EXTRACTION_FIELDS"
 
+    # Dung sai chênh lệch số tiền cho phép khi đối soát bảng kê y tế
+    MEDICAL_STATEMENT_AMOUNT_TOLERANCE = "MEDICAL_STATEMENT_AMOUNT_TOLERANCE"
+
+    # Danh mục mã loại giấy tờ hồ sơ người phụ thuộc chuẩn hóa (Admin có thể sửa trên UI)
+    ALLOWED_DOCUMENT_TYPES = "ALLOWED_DOCUMENT_TYPES"
+
+    # Danh mục mã phân loại nhóm người phụ thuộc chuẩn hóa (Admin có thể sửa trên UI)
+    ALLOWED_DEPENDENT_TYPES = "ALLOWED_DEPENDENT_TYPES"
+
+    # Danh mục mã quan hệ người phụ thuộc chuẩn hóa (Admin có thể sửa trên UI)
+    ALLOWED_RELATIONSHIPS = "ALLOWED_RELATIONSHIPS"
+
+
